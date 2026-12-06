@@ -23,6 +23,12 @@ heat3d-battlefield-maps level all --game "<the Battlefield 1 folder>" -o levels/
   `--order FILE`, the names listed in the file (one a line; the last word of
   each line counts) go first, in that order.
 - `--detail-budget N` caps the placed meshes' triangles (default 3,000,000).
+- `--textures [PIXELS]` writes each placed mesh's colour map (at most PIXELS a
+  side, 512 without a size) with its texture coordinates, alpha-tested where
+  the map's alpha cuts the surface out (fences, foliage); and in Battlefield 1
+  the ground carries the game's colour map as one texture (up to 4,096 pixels,
+  about 2 m a pixel). A map the level's bundles do not hold leaves its surface
+  in the flat colour of its kind.
 
 Expect 20 to 60 seconds and 100 to 130 MB a level; a level whose meshes keep
 their buffers in other parts of the install takes a couple of minutes more
@@ -32,8 +38,8 @@ the first time it needs them.
 
 | Part | What |
 |---|---|
-| `ground:terrain` | the heightfield: the play area at 1 to 3 m, the rest of the terrain square coarser; coloured by the game's colour map in Battlefield 1, by slope in Battlefield 4 |
-| `structure:buildings`, `structure:props`, `structure:rocks`, `structure:trees`, `structure:infrastructure`, `water:water` | every mesh the level places, by what its asset path says it is, in flat colours |
+| `ground:terrain` | the heightfield: the play area at 1 to 3 m, the rest of the terrain square coarser; coloured by the game's colour map in Battlefield 1 (with `--textures`: that map as its texture; `ground:terrain outside the colour map` for any of it the map does not cover), by slope in Battlefield 4 |
+| `structure:buildings`, `structure:props`, `structure:rocks`, `structure:trees`, `structure:infrastructure`, `water:water` | every mesh the level places, by what its asset path says it is, in flat colours; with `--textures`, one part per colour map, `<kind> t_<texture>` |
 
 Every part name ends in ` @battlefield-4/<Level>` or ` @battlefield-1/<Level>`.
 The 3DHeat viewer reads that: a level loaded once is kept in its level

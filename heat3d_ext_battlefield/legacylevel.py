@@ -430,8 +430,10 @@ def _normals_y(heights: np.ndarray, spacing: float) -> np.ndarray:
     return 1.0 / np.sqrt(1 + gx * gx + gz * gz)
 
 
-def terrain(install, level: str, play: tuple[float, float, float, float] | None, report):
-    """(points, faces, colours) of the ground, or None when the level has no terrain."""
+def terrain(install, level: str, play: tuple[float, float, float, float] | None, report, textured: bool = False):
+    """(points, faces, colours, heightfield, painted) of the ground, or None when the level has no terrain.
+    `painted` is None, or with `textured` and a colour map (image, uvs, faces inside the map): the colour map as one
+    texture over the ground, the faces whose corners all lie on it."""
     from .legacyterrain import read_colormap, read_heightfield
 
     try:
@@ -501,7 +503,19 @@ def terrain(install, level: str, play: tuple[float, float, float, float] | None,
     points = np.concatenate(points).astype(np.float32)
     colours = _ground_colours(points, np.concatenate(ny), colour_map)
     report["terrain"] = detail + (", colour map" if colour_map is not None else ", tinted by slope")
-    return points, np.concatenate(faces_all), colours, (heights, x0, z0, spacing)
+    faces_all = np.concatenate(faces_all)
+    painted = None
+    if textured and colour_map is not None:
+        rgb, mx0, mz0, mspacing = colour_map
+        h, w = rgb.shape[:2]
+        u = ((points[:, 0] - mx0) / mspacing + 0.5) / w
+        v = ((points[:, 2] - mz0) / mspacing + 0.5) / h
+        on = (u >= 0) & (u <= 1) & (v >= 0) & (v <= 1)
+        inside = on[faces_all].all(1)
+        if inside.any():
+            painted = (np.ascontiguousarray(rgb[..., :3], np.uint8), np.stack([u, v], 1).astype(np.float32), inside)
+            report["terrain"] += " as a texture"
+    return points, faces_all, colours, (heights, x0, z0, spacing), painted
 
 
 # ---------------------------------------------------------------------------
@@ -513,16 +527,20 @@ class LegacyLevelModel:
     name: str
     points: list = field(default_factory=list)
     colours: list = field(default_factory=list)
+    uvs: list = field(default_factory=list)
     parts: dict[str, list] = field(default_factory=dict)
     count: int = 0
     report: dict = field(default_factory=dict)
     heightfield: tuple | None = None
+    #: Part name -> its colour map (8-bit RGB, or RGBA when its alpha cuts it out), for textured parts.
+    textures: dict[str, np.ndarray] = field(default_factory=dict)
 
-    def add(self, part: str, points: np.ndarray, faces: np.ndarray, colour) -> None:
+    def add(self, part: str, points: np.ndarray, faces: np.ndarray, colour, uvs: np.ndarray | None = None) -> None:
         self.points.append(points.astype(np.float32))
         c = np.empty((len(points), 3), np.float32)
         c[:] = colour
         self.colours.append(c if np.ndim(colour) == 1 else colour.astype(np.float32))
+        self.uvs.append(np.zeros((len(points), 2), np.float32) if uvs is None else np.asarray(uvs, np.float32))
         self.parts.setdefault(part, []).append(faces + self.count)
         self.count += len(points)
 
@@ -530,7 +548,10 @@ class LegacyLevelModel:
         return sum(len(f) for faces in self.parts.values() for f in faces)
 
 
-def build_legacy_level(install: str | Path | LegacyInstall, level: str, budget: int = BUDGET, log=print) -> LegacyLevelModel:
+def build_legacy_level(install: str | Path | LegacyInstall, level: str, budget: int = BUDGET, log=print,
+                       textures: int = 0) -> LegacyLevelModel:
+    """The level's placed meshes and terrain. `textures`: the largest side of the surfaces' colour maps, in pixels
+    (0: flat colours by kind); with it the ground takes the game's colour map as one texture where it has one."""
     from .frostbitelevel import place
     from .legacyterrain import chunk_table
 
@@ -561,6 +582,7 @@ def build_legacy_level(install: str | Path | LegacyInstall, level: str, budget: 
         copies[n] = len(keep[n])
     chosen = _choose(meshes, copies, budget)
     chunks = chunk_table(game)
+    looks = LevelLooks(world, textures) if textures else None
     origins = []
     for n, info in sorted(meshes.items()):
         if not copies[n]:
@@ -586,22 +608,34 @@ def build_legacy_level(install: str | Path | LegacyInstall, level: str, budget: 
         origins.append(rows[:, 3, :3])
         part = category(n, [s.material for s in sections])
         colour = np.array(COLOURS.get(part, COLOURS["structure:props"]), np.float32)
-        pts = np.concatenate([s.positions for s in sections])
-        faces, base = [], 0
+        # Sections by the colour map they are drawn with (None: flat, in the part's colour).
+        groups: dict = {}
         for s in sections:
-            faces.append(s.faces + base)
-            base += len(s.positions)
-        faces = np.concatenate(faces)
-        world_pts = place(pts, rows)
-        k = len(pts)
-        all_faces = (faces[None, :, :] + (np.arange(len(rows)) * k)[:, None, None]).reshape(-1, 3)
-        # A mirrored copy (negative determinant) turns its triangles over.
+            texture, uv = looks.section(n, info.mesh.lods[index].sections[s.index], s) if looks else (None, None)
+            groups.setdefault(texture, []).append((s, uv))
         flip = np.linalg.det(rows[:, :3, :3]) < 0
-        if flip.any():
-            per = len(faces)
-            mask = np.repeat(flip, per)
-            all_faces[mask] = all_faces[mask][:, ::-1]
-        model.add(part, world_pts, all_faces, colour)
+        for texture, members in groups.items():
+            pts = np.concatenate([s.positions for s, _uv in members])
+            faces, base = [], 0
+            for s, _uv in members:
+                faces.append(s.faces + base)
+                base += len(s.positions)
+            faces = np.concatenate(faces)
+            world_pts = place(pts, rows)
+            k = len(pts)
+            all_faces = (faces[None, :, :] + (np.arange(len(rows)) * k)[:, None, None]).reshape(-1, 3)
+            # A mirrored copy (negative determinant) turns its triangles over.
+            if flip.any():
+                per = len(faces)
+                mask = np.repeat(flip, per)
+                all_faces[mask] = all_faces[mask][:, ::-1]
+            if texture is None:
+                model.add(part, world_pts, all_faces, colour)
+                continue
+            name = f"{part} t_{texture.rsplit('/', 1)[-1]}"
+            model.textures[name] = looks.images[texture]
+            uvs = np.tile(np.concatenate([uv for _s, uv in members]), (len(rows), 1))
+            model.add(name, world_pts, all_faces, colour, uvs)
     if origins:
         o = np.concatenate(origins)
         lo = np.percentile(o[:, [0, 2]], 1, axis=0) - MARGIN
@@ -609,11 +643,21 @@ def build_legacy_level(install: str | Path | LegacyInstall, level: str, budget: 
         play = (lo[0], lo[1], hi[0], hi[1])
     else:
         play = None
-    ground = terrain(game, level, play, report)
+    ground = terrain(game, level, play, report, textured=bool(textures))
     if ground is not None:
-        points, faces, colours, heightfield = ground
-        model.add("ground:terrain", points, faces, colours)
+        points, faces, colours, heightfield, painted = ground
+        if painted is None:
+            model.add("ground:terrain", points, faces, colours)
+        else:
+            image, uvs, inside = painted
+            model.textures["ground:terrain"] = image
+            model.add("ground:terrain", points, faces[inside], colours, uvs)
+            if (~inside).any():
+                model.add("ground:terrain outside the colour map", points, faces[~inside], colours)
         model.heightfield = heightfield
+    if looks is not None:
+        report["textured sections"] = f"{looks.textured} of {looks.textured + looks.flat}"
+        report["colour maps"] = sum(1 for v in looks.images.values() if v is not None)
     report["triangles"] = model.triangles()
     return model
 
@@ -627,11 +671,69 @@ def write_legacy_level(model: LegacyLevelModel, out: str | Path, game: str) -> P
     for name in sorted(model.parts, key=lambda n: (not n.startswith("ground"), n)):
         # The game and level ride on every part's name, so a viewer can tell
         # which map a loaded model is (`structure:buildings @battlefield-4/MP_Prison`).
-        parts.append(Part(name=f"{name} @{game}/{model.name}", faces=np.concatenate(model.parts[name])))
+        image = model.textures.get(name)
+        parts.append(Part(name=f"{name} @{game}/{model.name}", faces=np.concatenate(model.parts[name]), texture=image,
+                          alpha_cutoff=0.5 if image is not None and image.shape[2] == 4 else None))
+    textured = bool(model.textures)
     return write_glb(
         out,
         np.concatenate(model.points),
         parts=parts,
         colours=np.concatenate(model.colours),
+        uvs=np.concatenate(model.uvs) if textured else None,
+        repeat=textured,
         extras={"game": game, "level": model.name, "source": "heat3d-battlefield-maps"},
     )
+
+
+class LevelLooks:
+    """The colour maps of a level's placed meshes (see `legacytexture`): a section's material is its mesh asset's
+    at the section's index, its colour map the one the level's variation databases or its shader name. A map that
+    is not in the level's bundles, or does not decode, leaves the section in its kind's flat colour."""
+
+    def __init__(self, world: World, largest: int):
+        from .legacytexture import TEXTURE_RES, LegacyMaterials
+
+        self.world = world
+        self.gen = world.install.generation
+        self.largest = largest
+        self.mats = LegacyMaterials(world, self.gen)
+        for name in list(world.level.ebx):
+            if name.endswith("meshvariationdb_win32"):
+                self.mats.read_variation_db(name)
+        res_type = TEXTURE_RES[self.gen]
+        self.res = {n: e for n, e in world.level.res.items() if e.res_type == res_type}
+        self._materials: dict[str, list] = {}
+        self.images: dict[str, np.ndarray | None] = {}
+        self.textured = self.flat = 0
+
+    def _image(self, texture: str, shader: str):
+        from .legacytexture import cutout, texture_image
+
+        if texture not in self.images:
+            try:
+                rgba = texture_image(self.world.install, self.res, self.world.level.chunks, self.gen, texture,
+                                     self.largest, alpha=True)
+                self.images[texture] = rgba if cutout(texture, shader, rgba) else np.ascontiguousarray(rgba[..., :3])
+            except (UnsupportedFrostbite, ValueError, KeyError, OSError):
+                self.images[texture] = None
+        return self.images[texture]
+
+    def section(self, mesh: str, section, geometry) -> tuple[str | None, np.ndarray | None]:
+        """(colour map, texture coordinates) of one drawn section, or (None, None)."""
+        if mesh not in self._materials:
+            try:
+                self._materials[mesh] = self.mats.materials(mesh)
+            except (UnsupportedFrostbite, ValueError, KeyError, IndexError):
+                self._materials[mesh] = []
+        mats = self._materials[mesh]
+        k = section.material_index
+        mat = mats[k] if 0 <= k < len(mats) else None
+        uvs = geometry.uvs
+        if mat is not None and self.gen == "bf4" and "camo" in mat.textures and geometry.uvs2 is not None:
+            uvs = geometry.uvs2
+        if mat is None or not mat.texture or uvs is None or self._image(mat.texture, mat.shader) is None:
+            self.flat += 1
+            return None, None
+        self.textured += 1
+        return mat.texture, np.asarray(uvs, np.float32)

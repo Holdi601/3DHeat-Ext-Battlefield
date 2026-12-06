@@ -18,12 +18,13 @@ are exactly what its sections use.
                 opaque first and transparent second; then the index and
                 vertex buffer sizes and the chunk GUID:
                     BF4  +0x4C, +0x50, +0x58      BF1  +0x58, +0x5C, +0x64
-    section     material name (i64 offset), triangles, first index, vertex
+    section     material name (i64 offset), the material's index in the mesh
+                asset's list (u32), triangles, first index, vertex
                 offset (bytes), vertex count, stride and primitive bytes, the
                 sixteen (usage, format, offset, stream) elements, stream
                 strides, element and stream counts:
-                    BF4  192 bytes: +0x08, +0x14.., +0x24, +0x30, +0x70, +0x78
-                    BF1  304 bytes: +0x10, +0x20.., +0x30, +0x4C, +0x8C, +0x9C
+                    BF4  192 bytes: +0x08, +0x10, +0x14.., +0x24, +0x30, +0x70, +0x78
+                    BF1  304 bytes: +0x10, +0x18, +0x20.., +0x30, +0x4C, +0x8C, +0x9C
 
 The index width is what the buffer size and the index count give (two or four
 bytes; Battlefield 1 pads the buffer a little). The vertex formats are the later form's: positions are three halves
@@ -41,9 +42,9 @@ from .frostbitemesh import Lod, MeshSet, Section, _cstring
 
 LAYOUTS = {
     "bf4": dict(slots=6, index_bytes=0x4C, vertex_bytes=0x50, guid=0x58, section=0xC0,
-                material=0x08, counts=0x14, stride=0x24, elements=0x30, streams=0x70, sizes=0x78),
+                material=0x08, material_index=0x10, counts=0x14, stride=0x24, elements=0x30, streams=0x70, sizes=0x78),
     "bf1": dict(slots=7, index_bytes=0x58, vertex_bytes=0x5C, guid=0x64, section=0x130,
-                material=0x10, counts=0x20, stride=0x30, elements=0x4C, streams=0x8C, sizes=0x9C),
+                material=0x10, material_index=0x18, counts=0x20, stride=0x30, elements=0x4C, streams=0x8C, sizes=0x9C),
 }
 
 #: Index formats as `frostbitemesh.INDEX_FORMATS` names them, by width.
@@ -85,8 +86,9 @@ def read_meshset(res: bytes, generation: str, name: str = "mesh") -> MeshSet:
             if sum(streams) != stride:
                 raise UnsupportedFrostbite(f"{name}: streams add up to {sum(streams)}, not the stride {stride}")
             (material_at,) = struct.unpack_from("<q", res, s + lay["material"])
+            (material_index,) = struct.unpack_from("<I", res, s + lay["material_index"])
             sections.append(Section(_cstring(res, material_at), stride, triangles, first,
-                                    vertex_offset, vertices, elements, streams))
+                                    vertex_offset, vertices, elements, streams, material_index=material_index))
         indices = sum(3 * s.triangles for s in sections)
         # Battlefield 1 pads the index buffer (to eight bytes, and between sections).
         width = next((w for w in (2, 4) if w * indices <= index_bytes < w * indices + 16 * len(sections) + 16), 0) if indices else 2

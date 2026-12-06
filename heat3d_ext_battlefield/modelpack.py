@@ -12,6 +12,14 @@ gear part over `VERT_CAP` vertices is split into `hull`, `hull.2`, ... (the view
 optional child `dm` holds one node per hit region, `dm:<name>`, extras {part, group}. Positions are float32 metres in
 the viewer's figure frame (x forward, y up, z right) about the unit's own origin.
 
+Materials (unit file version 2, `asset.extras.version`; `textured` in the index): a part's mesh holds one primitive
+per material, the one with most triangles first, each with its own vertices: POSITION, TEXCOORD_0 where the material
+has a colour map (v 0 at the top of the image, a repeating sampler), COLOR_0 (unsigned bytes: the material's colour,
+the map's average with its paint, so a draw without textures has the right colours) and the material:
+`baseColorTexture` (an embedded JPEG, or PNG where its alpha cuts the surface out: `alphaMode` MASK, cutoff 0.5,
+both sides), BLEND for glass, `extras.kind` paint, glass, light, track or decal. Images are shared by every level of
+detail, at most 1,024 pixels a side, smaller where a unit's would pass about 3 MB.
+
 The levels are the game's own: full = the mesh's finest level of detail whole (never simplified), coarse = its next
 level, far = the coarsest level after that with `FAR_MIN` to `FAR_MAX` triangles (`lod_chain`). Only a mesh without
 such a level gets one simplified (`lods_of`).
@@ -35,6 +43,8 @@ import numpy as np
 
 PACK_FORMAT = "3dheat-model-pack"
 CATALOG_FORMAT = "3dheat-catalog"
+#: The unit file's own version (`asset.extras.version`): 2 since the parts carry their materials and textures.
+UNIT_VERSION = 2
 PARTS = ("hull", "aerial", "gear", "turret", "gun", "rotor")
 #: Triangles of a simplified coarse level, by domain: only for a mesh the game gives no lower level of.
 BUDGET = {"person": 2000, "ground": 2600, "air": 3000, "heli": 3000, "sea": 6000, "item": 800}
@@ -82,7 +92,107 @@ def merge(items: list[tuple[np.ndarray, np.ndarray]]) -> tuple[np.ndarray, np.nd
 
 
 def tris(parts: dict) -> int:
-    return sum(len(f) for _, f in parts.values())
+    return sum(len(g[1]) for g in parts.values())
+
+
+# ---------------------------------------------------------------------------
+# Parts with materials
+#
+# A part is (verts, faces) or, with materials, (verts, faces, uvs, mats): the texture coordinates of each vertex
+# ((n, 2) float, or None) and the material of each triangle ((m,) int, an index into the unit's material list).
+# Every helper below keeps the form it is given.
+
+
+def geo(g) -> tuple:
+    """A part as (verts, faces, uvs or None, mats or None)."""
+    return (g[0], g[1], g[2] if len(g) > 2 else None, g[3] if len(g) > 3 else None)
+
+
+def _form(v, f, uv, mat):
+    return (v, f) if uv is None and mat is None else (v, f, uv, mat)
+
+
+def weld_geo(g, step: float = 1e-4, uv_step: float = 1e-5) -> tuple:
+    """`weld` for a part with materials: vertices are joined only where their texture coordinates agree too, so a
+    texture's seams stay."""
+    v, f, uv, mat = geo(g)
+    if uv is None and mat is None:
+        return weld(v, f, step)
+    v = np.asarray(v, np.float64)
+    f = np.asarray(f, np.int64).reshape(-1, 3)
+    mat = np.zeros(len(f), np.int64) if mat is None else np.asarray(mat, np.int64)
+    if not len(f):
+        return (np.zeros((0, 3), np.float32), np.zeros((0, 3), np.int64), np.zeros((0, 2), np.float32),
+                np.zeros(0, np.int64))
+    q = np.round(v / step).astype(np.int64)
+    if uv is not None:
+        q = np.concatenate([q, np.round(np.asarray(uv, np.float64) / uv_step).astype(np.int64)], 1)
+    _, first, inv = np.unique(q, axis=0, return_index=True, return_inverse=True)
+    f2 = inv.reshape(-1)[f]
+    ok = (f2[:, 0] != f2[:, 1]) & (f2[:, 1] != f2[:, 2]) & (f2[:, 0] != f2[:, 2])
+    f2, mat = f2[ok], mat[ok]
+    used, inv2 = np.unique(f2, return_inverse=True)
+    uv2 = None if uv is None else np.asarray(uv, np.float32)[first][used]
+    return v[first][used].astype(np.float32), inv2.reshape(-1, 3), uv2, mat
+
+
+def merge_geo(items: list) -> tuple:
+    """`merge` for parts that may carry materials: where any does, the result does (texture coordinates 0 and
+    material -1 for those without)."""
+    if all(len(g) == 2 for g in items):
+        return merge(items)
+    vs, fs, uvs, mats, at = [], [], [], [], 0
+    for g in items:
+        v, f, uv, mat = geo(g)
+        f = np.asarray(f, np.int64).reshape(-1, 3)
+        if not len(f):
+            continue
+        vs.append(np.asarray(v, np.float64))
+        fs.append(f + at)
+        uvs.append(np.zeros((len(v), 2), np.float32) if uv is None else np.asarray(uv, np.float32))
+        mats.append(np.full(len(f), -1, np.int64) if mat is None else np.asarray(mat, np.int64))
+        at += len(v)
+    if not vs:
+        return np.zeros((0, 3)), np.zeros((0, 3), np.int64), np.zeros((0, 2), np.float32), np.zeros(0, np.int64)
+    return np.concatenate(vs), np.concatenate(fs), np.concatenate(uvs), np.concatenate(mats)
+
+
+def nearest_uv(src_v: np.ndarray, src_uv: np.ndarray, v: np.ndarray, block: int = 256) -> np.ndarray:
+    """Each of `v`'s texture coordinates: those of its nearest vertex in `src_v` (a simplified level keeps the
+    texture of the surface it was made from)."""
+    src_v = np.asarray(src_v, np.float32)
+    out = np.zeros((len(v), 2), np.float32)
+    v = np.asarray(v, np.float32)
+    s2 = (src_v * src_v).sum(1)
+    for k in range(0, len(v), block):
+        q = v[k : k + block]
+        d = s2[None, :] - 2.0 * q @ src_v.T
+        out[k : k + block] = src_uv[np.argmin(d, 1)]
+    return out
+
+
+def _decimate_geo(fs, g, want: int) -> tuple:
+    """`_decimate` material by material: each material's triangles simplified by the same share, their texture
+    coordinates taken from the nearest vertex of the same material."""
+    v, f, uv, mat = geo(g)
+    if uv is None and mat is None:
+        return _decimate(fs, v, f, want)
+    f = np.asarray(f, np.int64).reshape(-1, 3)
+    mat = np.zeros(len(f), np.int64) if mat is None else np.asarray(mat, np.int64)
+    out = []
+    for m in np.unique(mat):
+        fm = f[mat == m]
+        used = np.unique(fm)
+        vm, fm = np.asarray(v, np.float64)[used], np.searchsorted(used, fm)
+        wm = max(4, int(round(want * len(fm) / max(1, len(f)))))
+        v2, f2 = _decimate(fs, vm, fm, wm) if wm < len(fm) else (vm, fm)
+        if uv is not None:
+            uvm = np.asarray(uv, np.float32)[used]
+            uv2 = uvm if v2 is vm else nearest_uv(vm, uvm, v2)
+        else:
+            uv2 = None
+        out.append((v2, f2, uv2, np.full(len(f2), m, np.int64)))
+    return merge_geo(out)
 
 
 #: A connected piece of at most this many triangles (a strut, a wire, a rung) is kept whole when a part is simplified:
@@ -157,17 +267,18 @@ def simplify(parts: dict, budget: int) -> dict:
 
     weight = {"gun": 3.0, "turret": 1.5, "rotor": 2.0}
     ratio = budget / total
-    keep = {n: min(len(f), int(len(f) * min(1.0, ratio * weight[n]))) for n, (_, f) in parts.items() if n in weight}
-    rest = sum(len(f) for n, (_, f) in parts.items() if n not in weight)
+    keep = {n: min(len(g[1]), int(len(g[1]) * min(1.0, ratio * weight[n]))) for n, g in parts.items() if n in weight}
+    rest = sum(len(g[1]) for n, g in parts.items() if n not in weight)
     rest_ratio = max(0.02, (budget - sum(keep.values())) / rest) if rest else 1.0
     out = {}
-    for name, (v, f) in parts.items():
+    for name, g in parts.items():
+        f = g[1]
         want = max(12, keep.get(name, int(len(f) * rest_ratio)))
         if len(f) <= want:
-            out[name] = (v, f)
+            out[name] = g
             continue
-        v2, f2 = _decimate(fast_simplification, v, f, want)
-        out[name] = weld(v2, f2, 1e-5) if len(f2) else (v, f)
+        g2 = _decimate_geo(fast_simplification, g, want)
+        out[name] = weld_geo(g2, 1e-5) if len(g2[1]) else g
     return out
 
 
@@ -193,7 +304,7 @@ def far_target(triangles: int) -> int:
     return FAR_MAX if triangles > FAR_MAX else max(FAR_MIN, triangles // 2)
 
 
-def _chunks(v: np.ndarray, f: np.ndarray, cap: int) -> list[tuple[np.ndarray, np.ndarray]]:
+def _chunks(v: np.ndarray, f: np.ndarray, cap: int, uv=None, mat=None) -> list[tuple]:
     """A mesh cut by its faces, in order, into pieces of at most `cap` vertices each (every triangle kept whole)."""
     out = []
     k = 0
@@ -203,7 +314,8 @@ def _chunks(v: np.ndarray, f: np.ndarray, cap: int) -> list[tuple[np.ndarray, np
         while len(used) > cap and j - k > 1:
             j = k + max(1, int((j - k) * 0.85))
             used = np.unique(f[k:j])
-        out.append((v[used], np.searchsorted(used, f[k:j]).astype(np.int64).reshape(-1, 3)))
+        out.append(_form(v[used], np.searchsorted(used, f[k:j]).astype(np.int64).reshape(-1, 3),
+                         None if uv is None else uv[used], None if mat is None else mat[k:j]))
         k = j
     return out
 
@@ -214,19 +326,20 @@ def fit_parts(parts: dict, cap: int = VERT_CAP) -> tuple[dict, bool]:
     was simplified."""
     out: dict = {}
     cut = False
-    for name, (v, f) in parts.items():
+    for name, g in parts.items():
+        v, f, uv, mat = geo(g)
         if len(v) <= cap:
-            out[name] = (v, f)
+            out[name] = g
             continue
         base = name.split(".")[0]
         if base in STATIC:
-            for k, piece in enumerate(_chunks(v, f, cap)):
+            for k, piece in enumerate(_chunks(v, f, cap, uv, mat)):
                 nm = name if k == 0 else f"{base}.{k + 1}"
                 while k and (nm in parts or nm in out):
                     nm = f"{nm}_{k + 1}"
                 out[nm] = piece
             continue
-        cur = (v, f)
+        cur = g
         for _ in range(4):
             if len(cur[0]) <= cap:
                 break
@@ -234,14 +347,14 @@ def fit_parts(parts: dict, cap: int = VERT_CAP) -> tuple[dict, bool]:
             if len(nxt[0]) >= len(cur[0]):
                 break
             cur, cut = nxt, True
-        v2, f2 = cur
+        v2 = cur[0]
         step = float(np.linalg.norm(v2.max(0) - v2.min(0))) / 4096 if len(v2) else 1.0
-        while len(v2) > cap:
+        while len(cur[0]) > cap:
             # Last resort: corners snapped to a grid, finer first.
-            v2, f2 = weld(v2, f2, step)
+            cur = weld_geo(cur, step, uv_step=1.0)
             step *= 2
             cut = True
-        out[name] = (v2, f2)
+        out[name] = cur
     return out, cut
 
 
@@ -290,7 +403,10 @@ class _Bin:
         if pad:
             self.chunks.append(b"\0" * pad)
             self.size += pad
-        self.views.append({"buffer": 0, "byteOffset": self.size, "byteLength": len(data), "target": target})
+        view = {"buffer": 0, "byteOffset": self.size, "byteLength": len(data)}
+        if target is not None:
+            view["target"] = target
+        self.views.append(view)
         self.chunks.append(data)
         self.size += len(data)
         return len(self.views) - 1
@@ -306,6 +422,120 @@ class _Bin:
         self.accessors.append({"bufferView": iv, "componentType": 5123 if idx.dtype == np.uint16 else 5125,
                                "count": len(idx), "type": "SCALAR"})
         return {"primitives": [{"attributes": {"POSITION": pa}, "indices": len(self.accessors) - 1, "mode": 4}]}
+
+    def mesh_geo(self, g, colours: list, fallback: int) -> dict:
+        """A part with materials: one primitive per material, the one with most triangles first (a reader that takes
+        only the first primitive still gets the body), each with its own vertices: POSITION, TEXCOORD_0 where the
+        material has a texture, COLOR_0 (the material's colour, unsigned bytes) and the material. `colours` is each
+        material's (sRGB RGBA bytes, textured); triangles of material -1 take `fallback`."""
+        v, f, uv, mat = geo(g)
+        v = np.asarray(v, np.float32)
+        f = np.asarray(f, np.int64).reshape(-1, 3)
+        mat = np.where(np.asarray(mat, np.int64) < 0, fallback, mat) if mat is not None else np.full(len(f), fallback)
+        ids, counts = np.unique(mat, return_counts=True)
+        prims = []
+        for m in ids[np.argsort(-counts, kind="stable")]:
+            fm = f[mat == m]
+            used = np.unique(fm)
+            fm = np.searchsorted(used, fm)
+            vm = np.ascontiguousarray(v[used])
+            pv = self.add(vm.tobytes(), 34962)
+            self.accessors.append({"bufferView": pv, "componentType": 5126, "count": len(vm), "type": "VEC3",
+                                   "min": vm.min(0).tolist(), "max": vm.max(0).tolist()})
+            attrs = {"POSITION": len(self.accessors) - 1}
+            rgba, textured = colours[int(m)]
+            if textured and uv is not None:
+                um = np.ascontiguousarray(np.asarray(uv, np.float32)[used])
+                self.accessors.append({"bufferView": self.add(um.tobytes(), 34962), "componentType": 5126,
+                                       "count": len(um), "type": "VEC2"})
+                attrs["TEXCOORD_0"] = len(self.accessors) - 1
+            cm = np.ascontiguousarray(np.tile(np.asarray(rgba, np.uint8), (len(vm), 1)))
+            self.accessors.append({"bufferView": self.add(cm.tobytes(), 34962), "componentType": 5121,
+                                   "normalized": True, "count": len(cm), "type": "VEC4"})
+            attrs["COLOR_0"] = len(self.accessors) - 1
+            idx = np.ascontiguousarray(fm.reshape(-1), np.uint16 if len(vm) < 65536 else np.uint32)
+            self.accessors.append({"bufferView": self.add(idx.tobytes(), 34963),
+                                   "componentType": 5123 if idx.dtype == np.uint16 else 5125, "count": len(idx),
+                                   "type": "SCALAR"})
+            prims.append({"attributes": attrs, "indices": len(self.accessors) - 1, "mode": 4, "material": int(m)})
+        return {"primitives": prims}
+
+
+#: Images in a unit file: the longest side of each, and the bytes of all of them aimed at.
+IMAGE_SIDE = 1024
+IMAGE_BUDGET = 3_000_000
+#: The colour of a surface whose material says nothing (sRGB).
+NEUTRAL = (0.45, 0.45, 0.43)
+
+
+def _encode(image: np.ndarray, alpha: bool, side: int) -> tuple[bytes, str]:
+    import io
+
+    from PIL import Image
+
+    im = Image.fromarray(np.ascontiguousarray(image[..., :4] if alpha else image[..., :3], np.uint8))
+    if max(im.size) > side:
+        k = side / max(im.size)
+        im = im.resize((max(1, round(im.size[0] * k)), max(1, round(im.size[1] * k))), Image.LANCZOS)
+    out = io.BytesIO()
+    if alpha:
+        im.convert("RGBA").save(out, format="PNG", optimize=True)
+        return out.getvalue(), "image/png"
+    im.convert("RGB").save(out, format="JPEG", quality=85)
+    return out.getvalue(), "image/jpeg"
+
+
+def material_table(materials: list[dict], b: _Bin) -> tuple[dict, list]:
+    """The glTF materials, textures, images and sampler of a unit's `materials` (see `Pack.add`), images embedded in
+    `b`; and each material's (COLOR_0 bytes, textured) for `_Bin.mesh_geo`. Images are shared by name, at most
+    `IMAGE_SIDE` a side, smaller where all of them would pass `IMAGE_BUDGET`."""
+    images: dict[str, int] = {}
+    blobs: dict[str, tuple[bytes, str]] = {}
+    side = IMAGE_SIDE
+    while True:
+        blobs = {}
+        for m in materials:
+            im = m.get("image")
+            key = m.get("image_key") or str(id(im))
+            if im is not None and key not in blobs:
+                blobs[key] = _encode(im, m.get("alpha") == "MASK" and im.ndim == 3 and im.shape[2] == 4, side)
+        if sum(len(x[0]) for x in blobs.values()) <= IMAGE_BUDGET or side <= 256:
+            break
+        side //= 2
+    gl_images, gl_textures, gl_materials, colours = [], [], [], []
+    for m in materials:
+        im = m.get("image")
+        key = m.get("image_key") or str(id(im))
+        tex = None
+        if im is not None:
+            if key not in images:
+                data, mime = blobs[key]
+                gl_images.append({"bufferView": b.add(data, None), "mimeType": mime, "name": key.rsplit("/", 1)[-1]})
+                gl_textures.append({"source": len(gl_images) - 1, "sampler": 0})
+                images[key] = len(gl_textures) - 1
+            tex = images[key]
+        colour = tuple(float(c) for c in (m.get("colour") or NEUTRAL)[:3])
+        pbr: dict = {"baseColorFactor": [1.0, 1.0, 1.0, float(m.get("opacity", 1.0))], "metallicFactor": 0.0,
+                     "roughnessFactor": 0.8}
+        if tex is not None:
+            pbr["baseColorTexture"] = {"index": tex}
+        gm: dict = {"name": m.get("name", ""), "pbrMetallicRoughness": pbr}
+        if m.get("alpha") == "MASK" and tex is not None:
+            gm.update(alphaMode="MASK", alphaCutoff=float(m.get("cutoff", 0.5)))
+        elif m.get("alpha") == "BLEND":
+            gm["alphaMode"] = "BLEND"
+        if m.get("double"):
+            gm["doubleSided"] = True
+        if m.get("kind"):
+            gm["extras"] = {"kind": m["kind"]}
+        gl_materials.append(gm)
+        rgba = [int(round(255 * min(1.0, max(0.0, c)))) for c in colour] + [int(round(255 * float(m.get("opacity", 1.0))))]
+        colours.append((rgba, tex is not None))
+    out = {"materials": gl_materials}
+    if gl_images:
+        out.update(images=gl_images, textures=gl_textures,
+                   samplers=[{"magFilter": 9729, "minFilter": 9987, "wrapS": 10497, "wrapT": 10497}])
+    return out, colours
 
 
 def joints_of(pivots: dict, full: dict) -> dict:
@@ -326,17 +556,28 @@ def joints_of(pivots: dict, full: dict) -> dict:
 
 
 def write_unit_glb(path: Path, lods: list[dict], pivots: dict, meta: dict, asset_extras: dict,
-                   dm: list | None = None, sources: list[tuple[int, bool]] | None = None) -> int:
+                   dm: list | None = None, sources: list[tuple[int, bool]] | None = None,
+                   materials: list[dict] | None = None) -> int:
     """Writes one unit; `dm` is a list of (name, verts, faces, extras), `sources` each level's (game level,
-    simplified). Returns the file's size."""
+    simplified), `materials` the unit's materials its parts' triangles name (see `Pack.add`). Returns the file's
+    size."""
     joints = joints_of(pivots, lods[0] if lods else {})
     b = _Bin()
     meshes: list[dict] = []
     nodes: list[dict] = [{"name": "unit", "children": [], "extras": meta}]
+    table, colours = ({}, [])
+    fallback = -1
+    if materials:
+        materials = list(materials) + [{"name": "unresolved", "colour": NEUTRAL}]
+        fallback = len(materials) - 1
+        table, colours = material_table(materials, b)
 
-    def node(name: str, parent: int, v=None, f=None, extras=None) -> int:
+    def node(name: str, parent: int, v=None, f=None, extras=None, g=None) -> int:
         n: dict = {"name": name}
-        if v is not None and len(f):
+        if g is not None and materials and len(g[1]):
+            meshes.append(b.mesh_geo(g, colours, fallback))
+            n["mesh"] = len(meshes) - 1
+        elif v is not None and len(f):
             meshes.append(b.mesh(v, f))
             n["mesh"] = len(meshes) - 1
         if extras:
@@ -351,8 +592,8 @@ def write_unit_glb(path: Path, lods: list[dict], pivots: dict, meta: dict, asset
         for part in sorted(lod, key=part_rank):
             if not len(lod[part][1]):
                 continue
-            v, f = lod[part]
-            node(part, li, v, f, joints.get(part))
+            g = lod[part]
+            node(part, li, g[0], g[1], joints.get(part), g)
     if dm:
         di = node("dm", 0)
         for name, v, f, ex in dm:
@@ -360,7 +601,7 @@ def write_unit_glb(path: Path, lods: list[dict], pivots: dict, meta: dict, asset
     gltf = {
         "asset": {"version": "2.0", "generator": asset_extras.get("source", ""), "extras": asset_extras},
         "scene": 0, "scenes": [{"nodes": [0]}], "nodes": nodes, "meshes": meshes,
-        "buffers": [{"byteLength": b.size}], "bufferViews": b.views, "accessors": b.accessors,
+        "buffers": [{"byteLength": b.size}], "bufferViews": b.views, "accessors": b.accessors, **table,
     }
     js = json.dumps(gltf, separators=(",", ":")).encode()
     js += b" " * ((-len(js)) % 4)
@@ -409,16 +650,22 @@ class Pack:
 
     def add(self, unit: str, levels, domain: str, kind: str, key: str = "", pivots: dict | None = None,
             aliases: list | None = None, dm: list | None = None, fingerprint: str = "", extra: dict | None = None,
-            anchor: str | None = None) -> dict:
+            anchor: str | None = None, materials: list[dict] | None = None) -> dict:
         """Writes the unit from the game's levels of detail: `levels` is [(level index, {part: (verts, faces)})] in
         the figure frame, finest first (or one part set: the finest only). The full level is the finest whole;
-        coarse and far are the game's own (`lods_of`); a part over `VERT_CAP` vertices is split (`fit_parts`)."""
+        coarse and far are the game's own (`lods_of`); a part over `VERT_CAP` vertices is split (`fit_parts`).
+
+        With `materials`, a part is (verts, faces, uvs, mats) - each triangle's material an index into `materials`,
+        each a dict: name, image (8-bit RGB or RGBA, or None), image_key (images of the same key are written once),
+        colour (sRGB 0-1: the texture's average times its tint, or the flat colour; written as COLOR_0), alpha
+        ("MASK" for cut-outs, "BLEND" for glass), cutoff, opacity, double (both sides drawn) and kind (paint,
+        glass, light, track, decal, emissive)."""
         pivots = pivots or {}
         if isinstance(levels, dict):
             levels = [(0, levels)]
         welded = []
         for li, parts in levels:
-            parts = {p: weld(*parts[p]) for p in parts if len(parts[p][1])}
+            parts = {p: weld_geo(parts[p]) for p in parts if len(parts[p][1])}
             welded.append((li, {p: x for p, x in parts.items() if len(x[1])}))
         chosen = lods_of(welded, domain)
         if not chosen:
@@ -428,7 +675,7 @@ class Pack:
             fitted, cut = fit_parts(parts)
             lods.append(fitted)
             sources.append((src, simplified or cut))
-        allv = np.concatenate([v for v, _ in lods[0].values()])
+        allv = np.concatenate([g[0] for g in lods[0].values()])
         lo, hi = allv.min(0), allv.max(0)
         fname = re.sub(r"[^a-z0-9_.-]", "_", unit.lower()) + ".glb"
         meta = {
@@ -438,13 +685,14 @@ class Pack:
             "length": round(float(hi[0] - lo[0]), 3), "width": round(float(hi[2] - lo[2]), 3),
             "height": round(float(hi[1] - lo[1]), 3),
             "parts": sorted(lods[0], key=part_rank), "tris": [tris(x) for x in lods], "dm": len(dm or []),
-            "sourceLods": [src for src, _s in sources],
+            "sourceLods": [src for src, _s in sources], "textured": bool(materials),
         }
         if extra:
             meta.update(extra)
         size = write_unit_glb(self.folder / fname, lods, pivots, {"unit": unit, **meta},
-                              {"source": self.index["source"], "version": 1, "game": self.index["game"],
-                               "gameBuild": self.index["gameBuild"], "unit": unit, "scale": 1}, dm, sources)
+                              {"source": self.index["source"], "version": UNIT_VERSION, "game": self.index["game"],
+                               "gameBuild": self.index["gameBuild"], "unit": unit, "scale": 1}, dm, sources,
+                              materials)
         self.bytes += size
         entry = {**meta, "file": fname, "aliases": sorted(set(aliases or [])), "fingerprint": fingerprint,
                  "gameBuild": self.index["gameBuild"], "source": self.index["source"],

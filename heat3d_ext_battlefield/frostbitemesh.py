@@ -123,6 +123,8 @@ class Section:
     #: Eight bytes at +0x130 that key the section's material in the level's
     #: shader block depots (see `frostbitematerial`).
     key: bytes = b""
+    #: The section's material in its mesh asset's list (Battlefield 4 and 1; -1 where not read).
+    material_index: int = -1
 
 
 @dataclass

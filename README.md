@@ -119,7 +119,7 @@ Without pip, the tool finds GameFiles in `HEAT3D_GAMEFILES`, in `../../gamefiles
 | `levels --game FOLDER`, `level <level>\|all --game FOLDER` | Battlefield 4 and Battlefield 1: their multiplayer levels | [Battlefield 4 and 1](https://holdi601.github.io/3DHeat-Ext-Battlefield/level-battlefield-older.html) |
 | `layouts <level>|all --game FOLDER` | Battlefield 6, 4 and 1: each game mode's capture points, objectives, combat areas and spawns (each linked to its flag) as `<Level>.layouts.json`\|all --game FOLDER` | Battlefield 4 and Battlefield 1: each game mode's capture points, objectives, combat areas and spawns as `<Level>.layouts.json` | [layouts](https://holdi601.github.io/3DHeat-Ext-Battlefield/layouts.html) |
 | `catalog [--game FOLDER]` | Battlefield 6, 4 and 1: every vehicle (name, class, side, the real vehicle), weapon and gadget as `<game>/catalog.json` | below |
-| `models [--game FOLDER] [--only WORD...] [--force]` | Battlefield 6, 4 and 1: the vehicles' models as a local model pack, `model-packs/<game>/` | below |
+| `models [--game FOLDER] [--only WORD...] [--force] [--no-textures]` | Battlefield 6, 4 and 1: the vehicles' models as a local model pack, `model-packs/<game>/` | below |
 | `identify <file>` | whether a file is a Frostbite table of contents, and what it holds | [identify](https://holdi601.github.io/3DHeat-Ext-Battlefield/identify.html) |
 
 ```bash
@@ -166,7 +166,13 @@ and the real vehicle it stands for, and the soldiers' weapons and gadgets
 `gadget`, with a class); `model-packs/<game>/` holds one `.glb` per
 vehicle at three levels of detail, split into the parts the viewer moves (hull,
 antennas, running gear, turret, gun, rotor), with `model-pack.json`. The levels
-are the game's own: the full level is the vehicle's finest mesh level whole
+are the game's own. Each surface carries its look (`--no-textures` leaves it
+out): the game's colour map with its paint baked in (Battlefield 4 and 1 paint
+a grey map in the shader: the paint mask says where, the base and camouflage
+colours what - laid on as their average, not as the pattern), cut-outs (nets,
+grilles) alpha-tested, glass transparent, lamps in their colour, and every
+surface's colour as a vertex colour for a draw without textures. The full level
+is the vehicle's finest mesh level whole
 (nothing simplified), the coarse level the game's next one, the far level the
 game's coarsest one after that with 600 to 8,000 triangles; a vehicle whose game
 files hold no such level gets one simplified part by part to about 8,000

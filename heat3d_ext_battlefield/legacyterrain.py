@@ -724,7 +724,7 @@ def read_colormap(install: LegacyInstall, level: str, max_size: int = 4096):
 
     `rgb[r, c]` (uint8) is the colour of the texel centred on world x = x0 +
     (c + 0.5) * spacing, z = z0 + (r + 0.5) * spacing, rows along z. Finer
-    pages over coarser ones; pages coarser than `spacing` are repeated,
+    pages over coarser ones; pages coarser than `spacing` are stretched (bilinear),
     finer ones averaged; zero where no page covers the square.
     """
     res, own = _streaming_tree(install, level)
@@ -760,7 +760,10 @@ def read_colormap(install: LegacyInstall, level: str, max_size: int = 4096):
             f = inner // cells
             page = page.reshape(cells, f, cells, f, 3).mean((1, 3)).round().astype(np.uint8)
         elif cells > inner:
-            f = cells // inner
-            page = page.repeat(f, 0).repeat(f, 1)
+            # Stretched smoothly: a page repeated texel by texel showed its texels as blocks tens of metres wide
+            # once the map was laid on the ground as a texture.
+            from PIL import Image
+
+            page = np.asarray(Image.fromarray(np.ascontiguousarray(page)).resize((cells, cells), Image.BILINEAR))
         image[iz * cells : (iz + 1) * cells, ix * cells : (ix + 1) * cells] = page
     return image, x0, z0, spacing

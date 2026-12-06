@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.9.0
+
+- Vehicles look as in the game (`models`): every surface carries its material - the game's colour map (embedded
+  JPEG, PNG where its alpha cuts the surface out: nets, grilles, as MASK), glass transparent (BLEND), lamps in their
+  colour, and each material's colour as a vertex colour. One primitive per material in each part; images shared by
+  the three levels of detail, at most 1,024 pixels and about 3 MB a unit. Battlefield 6: the colour map the
+  vehicles table's shader blocks name, with the block's tint. Battlefield 4: the bundle's variation database's
+  `Diffuse`, laid on by the second texture coordinates where the material is camouflaged; Battlefield 1: the
+  shader preset's `CS_Texture`. Battlefield 4 and 1 paint the grey maps in the shader: the paint mask's third
+  channel says where, the base and camouflage colours what; the paint is baked in as their average (the camouflage
+  pattern itself is not laid on). `--no-textures` writes shapes only. The unit files are version 2; packs written
+  before are rewritten by the next `models`.
+- Battlefield 4 and 1 levels with `--textures`: each placed mesh's colour map (`<kind> t_<texture>` parts), and in
+  Battlefield 1 the ground carries the game's colour map as one texture; its coarse pages are stretched smoothly
+  rather than repeated texel by texel.
+- Battlefield 6 levels: a glow map (`_e`) is never taken for a surface's colour (a bus drew black).
+- A mesh section's material index is read in Battlefield 4 and 1 meshes.
+
 ## 0.8.1
 
 - A lighter far level (`models`): the game's coarsest level after the coarse one with 600 to 8,000 triangles over

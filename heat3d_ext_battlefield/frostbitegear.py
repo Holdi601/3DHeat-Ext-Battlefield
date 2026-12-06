@@ -81,9 +81,10 @@ def describe(vid: str, mesh: str) -> dict:
             "mesh": mesh}
 
 
-def build(cat, mesh_name: str, domain: str, cls: str, raw: bool = False) -> tuple[list, dict, list[str]]:
+def build(cat, mesh_name: str, domain: str, cls: str, raw: bool = False, looks=None) -> tuple[list, dict, list[str]]:
     """([(level, {part: (verts, faces)})] for every level of detail of the vehicle's mesh, finest first, in the figure
-    frame; the pivots (of the finest); notes). `raw`: every drawn section of the finest level, nothing left out."""
+    frame; the pivots (of the finest); notes). `raw`: every drawn section of the finest level, nothing left out.
+    With `looks` (a `VehicleLooks`), each part is (verts, faces, uvs, mats) and the materials are in `looks.items`."""
     from .frostbitemesh import read_meshset
 
     e = cat.res[mesh_name]
@@ -92,7 +93,7 @@ def build(cat, mesh_name: str, domain: str, cls: str, raw: bool = False) -> tupl
     for k, lod in enumerate(mesh.lods[:1] if raw else mesh.lods):
         try:
             buf = cat.chunk(lod.chunk)
-            parts, piv, why = _level(lod, buf, mesh_name, domain, cls, raw)
+            parts, piv, why = _level(lod, buf, mesh_name, domain, cls, raw, looks)
         except Exception as exc:  # noqa: BLE001 - a lower level that does not read is left to the others
             if k == 0:
                 raise
@@ -105,7 +106,8 @@ def build(cat, mesh_name: str, domain: str, cls: str, raw: bool = False) -> tupl
     return out, pivots, notes
 
 
-def _level(lod, buf: bytes, mesh_name: str, domain: str, cls: str, raw: bool = False) -> tuple[dict, dict, list[str]]:
+def _level(lod, buf: bytes, mesh_name: str, domain: str, cls: str, raw: bool = False,
+           looks=None) -> tuple[dict, dict, list[str]]:
     from .frostbitemesh import decode_sections
 
     groups: dict[str, list] = {"hull": [], "gear": [], "turret": [], "rotor": []}
@@ -113,14 +115,19 @@ def _level(lod, buf: bytes, mesh_name: str, domain: str, cls: str, raw: bool = F
     notes: list[str] = []
     for g in decode_sections(lod, buf, mesh_name):
         s = lod.sections[g.index]
-        mat = s.material or ""
-        if SKIP.search(mat) and not raw:
+        material = s.material or ""
+        if SKIP.search(material) and not raw:
             continue
         v = to_frame(np.asarray(g.positions, np.float64))
         f = np.asarray(g.faces, np.int64).reshape(-1, 3)
+        if looks is not None:
+            uv = g.uvs if g.uvs is not None else np.zeros((len(v), 2), np.float32)
+            mat = np.full(len(f), looks.of_section(mesh_name, s), np.int64)
+        else:
+            uv = mat = None
         if raw:
-            groups["hull"].append((v, f))
-        elif domain == "ground" and TURRET.search(mat) and cls not in ("car",):
+            groups["hull"].append(_item(v, f, uv, mat))
+        elif domain == "ground" and TURRET.search(material) and cls not in ("car",):
             bones = None
             for usage, _fmt, off, stream in s.elements:
                 if usage == 2:
@@ -128,29 +135,29 @@ def _level(lod, buf: bytes, mesh_name: str, domain: str, cls: str, raw: bool = F
                     st = s.streams[stream]
                     bones = np.frombuffer(buf, np.uint8, s.vertex_count * st, at).reshape(-1, st)[:, off].astype(np.int64)
                     break
-            turret_bones.append((v, f, bones if bones is not None else np.zeros(len(v), np.int64)))
-        elif GEAR.search(mat):
-            groups["gear"].append((v, f))
-        elif domain == "air" and ROTOR.search(mat):
-            groups["rotor"].append((v, f))
+            turret_bones.append((v, f, bones if bones is not None else np.zeros(len(v), np.int64), uv, mat))
+        elif GEAR.search(material):
+            groups["gear"].append(_item(v, f, uv, mat))
+        elif domain == "air" and ROTOR.search(material):
+            groups["rotor"].append(_item(v, f, uv, mat))
         else:
-            groups["hull"].append((v, f))
+            groups["hull"].append(_item(v, f, uv, mat))
     pivots: dict = {}
     gun: list = []
     if turret_bones:
         # Turret-material pieces low on the hull or far from the turret's core (side armour, stowage) stay on the hull.
-        cents = np.concatenate([v[f].mean(1) for v, f, _b in turret_bones])
+        cents = np.concatenate([v[f].mean(1) for v, f, *_ in turret_bones])
         core = np.median(cents, 0)
         kept = []
-        for v, f, bones in turret_bones:
+        for v, f, bones, uv, mat in turret_bones:
             c = v[f].mean(1)
             on = (c[:, 1] >= core[1] - 0.6) & (np.hypot(c[:, 0] - core[0], c[:, 2] - core[2]) <= 8.0)
             if (~on).any():
-                groups["hull"].append((v, f[~on]))
-            kept.append((v, f[on], bones))
+                groups["hull"].append(_item(v, f[~on], uv, None if mat is None else mat[~on]))
+            kept.append((v, f[on], bones, uv, None if mat is None else mat[on]))
         turret_bones = [t for t in kept if len(t[1])]
     if turret_bones:
-        allv = np.concatenate([v[np.unique(f)] for v, f, _b in turret_bones])
+        allv = np.concatenate([v[np.unique(f)] for v, f, *_ in turret_bones])
         lo_y = float(np.percentile(allv[:, 1], 5))
         pivots["turret"] = [round(float(np.median(allv[:, 0])), 4), round(lo_y, 4), round(float(np.median(allv[:, 2])), 4)]
         # The barrel: the bone reaching furthest forward, over at least 1.5 m.
@@ -167,14 +174,14 @@ def _level(lod, buf: bytes, mesh_name: str, domain: str, cls: str, raw: bool = F
             best_reach = max(r for _b, r in barrels)
             # Twin guns (an anti-aircraft tank's pair) reach about as far: both rise together.
             best = [b for b, r in barrels if r >= best_reach - 0.6]
-        for v, f, bones in turret_bones:
+        for v, f, bones, uv, mat in turret_bones:
             if best is not None:
                 on_gun = np.isin(bones, best)
                 tri_gun = on_gun[f[:, 0]]
-                gun.append((v, f[tri_gun]))
-                groups["turret"].append((v, f[~tri_gun]))
+                gun.append(_item(v, f[tri_gun], uv, None if mat is None else mat[tri_gun]))
+                groups["turret"].append(_item(v, f[~tri_gun], uv, None if mat is None else mat[~tri_gun]))
             else:
-                groups["turret"].append((v, f))
+                groups["turret"].append(_item(v, f, uv, mat))
         if best is not None:
             pts = np.concatenate([t[0][np.unique(t[1])][np.isin(t[2][np.unique(t[1])], best)] for t in turret_bones])
             back = pts[pts[:, 0] < pts[:, 0].min() + 0.3]
@@ -183,19 +190,85 @@ def _level(lod, buf: bytes, mesh_name: str, domain: str, cls: str, raw: bool = F
         else:
             notes.append("no barrel found among the turret's bones: the gun turns with the turret")
     if groups["rotor"]:
-        rv = np.concatenate([v[np.unique(f)] for v, f in groups["rotor"]])
+        rv = np.concatenate([g[0][np.unique(g[1])] for g in groups["rotor"]])
         pivots["rotor"] = [round(float(rv[:, 0].mean()), 4), round(float(rv[:, 1].max()), 4), round(float(rv[:, 2].mean()), 4)]
-    from .modelpack import merge
+    from .modelpack import merge_geo
 
     parts = {}
     for name, items in list(groups.items()) + [("gun", gun)]:
         if items:
-            v, f = merge(items)
-            if len(f):
-                parts[name] = (v, f)
+            g = merge_geo(items)
+            if len(g[1]):
+                parts[name] = g
     return parts, pivots, notes
+
+
+def _item(v, f, uv, mat) -> tuple:
+    return (v, f) if uv is None else (v, f, uv, mat)
 
 
 def fingerprint(cat, mesh_name: str) -> str:
     e = cat.res[mesh_name]
     return hashlib.sha1(repr((mesh_name, getattr(e, "location", None))).encode()).hexdigest()[:16]
+
+
+class VehicleLooks:
+    """The materials of Battlefield 6 vehicles (see `looks`): a section's colour map is the one its shader block in
+    the vehicles table names (`frostbitematerial.MaterialLinks.colour_map`), with the block's tint laid on; glass and
+    lamps by their material's name. Made once for the table, reset per vehicle (`for_unit`)."""
+
+    def __init__(self, cat, largest: int = 1024):
+        from .frostbitematerial import link_materials
+
+        self.cat = cat
+        self.links = link_materials(cat)
+        self.largest = largest
+        self.images: dict[str, np.ndarray | None] = {}
+        self.unit = None
+
+    def for_unit(self):
+        from .looks import Looks
+
+        self.unit = Looks()
+        return self
+
+    @property
+    def items(self) -> list[dict]:
+        return self.unit.items
+
+    def _image(self, texture: str):
+        from .frostbite import UnsupportedFrostbite
+        from .frostbitelevel import _colour_map
+
+        if texture not in self.images:
+            try:
+                self.images[texture] = _colour_map(self.cat, self.links, texture, self.largest)
+            except (UnsupportedFrostbite, ValueError, KeyError, OSError):
+                self.images[texture] = None
+                self.unit.counts["failed"] += 1
+        return self.images[texture]
+
+    def of_section(self, mesh: str, section) -> int:
+        from . import looks
+
+        name = section.material or ""
+        kind = looks.kind_of(name)
+        if kind == "glass":
+            return self.unit.index(("glass", name.lower()), lambda: looks.glass(name))
+        texture = self.links.colour_map(mesh, name, section.key)
+        image = self._image(texture) if texture else None
+        if image is not None and kind == "light" and np.mean(image[..., :3]) < looks.DARK:
+            image = None  # an emissive mask, black where it does not glow: the lamp is drawn in its colour
+        if image is None:
+            return self.unit.index(("flat", kind, name.lower() if kind == "light" else ""),
+                                   lambda: looks.flat(name, kind))
+        tint = self.links.tints.get(section.key)
+        key = (texture, tint)
+
+        def make():
+            im = looks.tinted(image, tint) if tint is not None else image
+            cut = im.ndim == 3 and im.shape[2] == 4
+            return looks.textured(texture.rsplit("/", 1)[-1], im, kind, cut,
+                                  key=f"{texture} {tint}" if tint is not None else texture)
+
+        return self.unit.index(key, make)

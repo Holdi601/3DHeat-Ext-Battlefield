@@ -151,6 +151,11 @@ def models(args) -> int:
         pack = Pack(root / "model-packs" / folder, folder, _game_build(install), f"{SOURCE} {__version__}")
         done = same = failed = 0
         bps = vs.blueprints()
+        looks = None
+        if getattr(args, "textures", True):
+            from .legacygear import VehicleLooks
+
+            looks = VehicleLooks(vs)
         print(f"{folder}: {len(bps)} vehicles", flush=True)
         for bp in bps:
             d = describe(vs, bp)
@@ -162,12 +167,14 @@ def models(args) -> int:
                 continue
             try:
                 dm: list = []
-                levels, pivots, notes = build_vehicle(vs, bp, d["domain"], dm)
+                lk = looks.for_unit(bp) if looks is not None else None
+                levels, pivots, notes = build_vehicle(vs, bp, d["domain"], dm, looks=lk)
                 e = pack.add(d["id"], levels, d["domain"], d["class"], key=d["key"], pivots=pivots, dm=dm, fingerprint=fp,
-                             extra={"name": d["name"], "nation": d["nation"], "blueprint": bp, "notes": notes[:4]})
+                             extra={"name": d["name"], "nation": d["nation"], "blueprint": bp, "notes": notes[:4]},
+                             materials=lk.items if lk is not None else None)
                 done += 1
                 print(f"  {d['id']}: {e['parts']} {e['tris']} tris, {e['dm']} hit regions, "
-                      f"{e['length']} x {e['width']} x {e['height']} m", flush=True)
+                      f"{e['length']} x {e['width']} x {e['height']} m{_looked(lk)}", flush=True)
             except Exception as exc:  # noqa: BLE001
                 failed += 1
                 print(f"  {d['id']}: FAILED {exc}", flush=True)
@@ -176,6 +183,14 @@ def models(args) -> int:
         print(f"{folder}: {done} written, {same} unchanged, {failed} failed; {pack.bytes / 1e6:.1f} MB; "
               f"{time.time() - t0:.0f} s -> {pack.index_path}")
     return 0
+
+
+def _looked(lk) -> str:
+    """How a unit's surfaces were resolved, for the log line."""
+    if lk is None:
+        return ""
+    c = lk.unit.counts
+    return f", {c['textured']} textured / {c['flat']} flat materials" + (f", {c['failed']} maps unread" if c["failed"] else "")
 
 
 def _models6(install: Path, folder: str, root: Path, args) -> int:
@@ -187,6 +202,11 @@ def _models6(install: Path, folder: str, root: Path, args) -> int:
     pack = Pack(root / "model-packs" / folder, folder, _game_build(install), f"{SOURCE} {__version__}")
     done = same = failed = 0
     print(f"{folder}: {len(found)} vehicles", flush=True)
+    looks = None
+    if getattr(args, "textures", True):
+        from .frostbitegear import VehicleLooks
+
+        looks = VehicleLooks(cat)
     for vid, mesh in found.items():
         if args.only and not any(o.lower() in vid.lower() for o in args.only):
             continue
@@ -196,11 +216,14 @@ def _models6(install: Path, folder: str, root: Path, args) -> int:
             same += 1
             continue
         try:
-            levels, pivots, notes = build(cat, mesh, d["domain"], d["class"])
+            lk = looks.for_unit() if looks is not None else None
+            levels, pivots, notes = build(cat, mesh, d["domain"], d["class"], looks=lk)
             e = pack.add(vid, levels, d["domain"], d["class"], key=d["key"], pivots=pivots, fingerprint=fp,
-                         extra={"name": d["name"], "nation": d["nation"], "mesh": mesh, "notes": notes})
+                         extra={"name": d["name"], "nation": d["nation"], "mesh": mesh, "notes": notes},
+                         materials=lk.items if lk is not None else None)
             done += 1
-            print(f"  {vid}: {e['parts']} {e['tris']} tris, {e['length']} x {e['width']} x {e['height']} m", flush=True)
+            print(f"  {vid}: {e['parts']} {e['tris']} tris, {e['length']} x {e['width']} x {e['height']} m{_looked(lk)}",
+                  flush=True)
         except Exception as exc:  # noqa: BLE001
             failed += 1
             print(f"  {vid}: FAILED {exc}", flush=True)

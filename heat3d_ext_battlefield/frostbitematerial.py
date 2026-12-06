@@ -84,10 +84,12 @@ _AVOID = re.compile(
 #: the material: signed distance fields (`_sdf`, shapes for cut-outs, drawn as
 #: colour black and white stars), palettes a shader looks colours up in
 #: (drawn as colour, a confetti of swatches) and channel masks (`_rgb`: glass
-#: debris drawn through one came out cyan). `_rgba` maps are not among them:
+#: debris drawn through one came out cyan), and glow maps (`_e`: a bus's
+#: lit-sign map, black where nothing glows, drew the whole bus black).
+#: `_rgba` maps are not among them:
 #: most are colour with an alpha (a power line's sheet, stairs, a fence), and
 #: taking them out replaced those with unrelated maps.
-_NEVER = re.compile(r"_sdf$|palette|_rgb$", re.I)
+_NEVER = re.compile(r"_sdf$|palette|_rgb$|_e$", re.I)
 
 
 #: A shader block's parameters follow its texture entries, each a type tag,

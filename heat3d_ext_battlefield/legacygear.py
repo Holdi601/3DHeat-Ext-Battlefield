@@ -267,7 +267,10 @@ class Vehicles:
                     raw = np.frombuffer(buf, np.uint8, s.vertex_count * stride, at).reshape(-1, stride)
                     part = raw[:, off].astype(np.int64)
                     break
-            out.append((np.asarray(g.positions, np.float64), np.asarray(g.faces, np.int64).reshape(-1, 3), part, s.material))
+            uv = np.asarray(g.uvs, np.float32) if g.uvs is not None else np.zeros((len(g.positions), 2), np.float32)
+            uv2 = np.asarray(g.uvs2, np.float32) if g.uvs2 is not None else None
+            out.append((np.asarray(g.positions, np.float64), np.asarray(g.faces, np.int64).reshape(-1, 3), part, s.material,
+                        (uv, uv2), s.material_index))
         return out
 
 
@@ -349,10 +352,11 @@ GEAR = {"TrackWheelComponentData", "WheelComponentData", "TrackComponentData", "
 
 
 def _geometry(vs: Vehicles, meshes: list[_Node], root: _Node, part_node: dict, lod: int, notes: list[str],
-              raw: bool = False, unread: set | None = None) -> list:
+              raw: bool = False, unread: set | None = None, looks=None) -> list:
     """Level `lod` of every mesh (each mesh's last level where it has fewer), placed on the vehicle: [(verts, faces,
-    owner node per vertex, part index per triangle, material, composite)] in the game's frame. `raw` keeps every drawn
-    section (the game's whole model as it stands, to compare the pack with). The meshes not read go to `unread`."""
+    owner node per vertex, part index per triangle, material, composite, uvs, look per triangle)] in the game's frame
+    (the last two None without `looks`). `raw` keeps every drawn section (the game's whole model as it stands, to
+    compare the pack with). The meshes not read go to `unread`."""
     geoms = []
     for mn in meshes:
         if not raw and EFFECT_MESH.search(mn.mesh.rsplit("/", 1)[-1]):
@@ -370,9 +374,12 @@ def _geometry(vs: Vehicles, meshes: list[_Node], root: _Node, part_node: dict, l
                     unread.add(id(mn))
         if secs is None:
             continue
-        for pos, faces, pidx, material in secs:
+        for pos, faces, pidx, material, *more in secs:
+            uv, mindex = more if len(more) == 2 else ((np.zeros((len(pos), 2), np.float32), None), -1)
             if not raw and SKIP_MATERIAL.search(material or ""):
                 continue
+            look = np.full(len(faces), looks.of_section(mn.mesh, mindex, material or ""), np.int64) if looks else None
+            uv = (uv[1] if uv[1] is not None and looks.second_uv(mn.mesh, mindex) else uv[0]) if looks else None
             if pidx is not None and not mn.skinned and mn is root:
                 # Composite: each vertex in its part's frame. A part no component places (an unlock's or a weapon's
                 # piece: missiles, kits) and a rotor's blur disc are left out.
@@ -381,7 +388,10 @@ def _geometry(vs: Vehicles, meshes: list[_Node], root: _Node, part_node: dict, l
                 off = set(root.hidden) | {int(pi) for pi in np.unique(pidx) if int(pi) not in part_node}
                 if off:
                     keep = ~np.isin(pidx, list(off))
-                    faces = faces[keep[faces].all(1)]
+                    kept = keep[faces].all(1)
+                    faces = faces[kept]
+                    if look is not None:
+                        look = look[kept]
                 for pi in np.unique(pidx):
                     sel = pidx == pi
                     pn = part_node.get(int(pi))
@@ -389,21 +399,22 @@ def _geometry(vs: Vehicles, meshes: list[_Node], root: _Node, part_node: dict, l
                     world[sel] = pos[sel] @ m[:3, :3] + m[3, :3]
                     owner[sel] = pn if pn is not None else mn
                 geoms.append((world, faces, owner, pidx[faces[:, 0]] if len(faces) else np.zeros(0, np.int64), material,
-                              True))
+                              True, uv, look))
             else:
                 # A rigid mesh, or a skinned one (tracks, antennas) in its bind pose: in its component's frame.
                 world = pos @ mn.world[:3, :3] + mn.world[3, :3]
                 owner = np.empty(len(pos), object)
                 owner[:] = mn
-                geoms.append((world, faces, owner, np.full(len(faces), -1, np.int64), material, False))
+                geoms.append((world, faces, owner, np.full(len(faces), -1, np.int64), material, False, uv, look))
     return geoms
 
 
 def build_vehicle(vs: Vehicles, name: str, domain: str, dm: list | None = None,
-                  raw: bool = False) -> tuple[list, dict, list[str]]:
+                  raw: bool = False, looks=None) -> tuple[list, dict, list[str]]:
     """([(level, {part: (verts, faces)})] for every level of detail the vehicle's meshes have, finest first, in the
     figure frame; pivots; notes) of one blueprint. Its hit regions (from the finest level) are appended to `dm` when a
-    list is given (`hit_regions`). `raw`: every drawn section of every mesh, nothing left out (one level)."""
+    list is given (`hit_regions`). `raw`: every drawn section of every mesh, nothing left out (one level). With
+    `looks` (a `VehicleLooks` made `for_unit` of this blueprint) each part is (verts, faces, uvs, mats)."""
     part = vs.partition(name)
     ve = part.of_type("VehicleEntityData")[0]
     root = component_tree(vs, part, ve)
@@ -434,7 +445,7 @@ def build_vehicle(vs: Vehicles, name: str, domain: str, dm: list | None = None,
             return "aerial"
         return "hull"
 
-    geoms = _geometry(vs, meshes, root, part_node, 0, notes, raw)
+    geoms = _geometry(vs, meshes, root, part_node, 0, notes, raw, looks=looks)
     if not geoms:
         raise UnsupportedFrostbite("no geometry read: " + "; ".join(notes[:2]))
     # Joints: the yaw joint with the most vertices under it is the turret; the pitch joint under it with the most, the gun.
@@ -501,7 +512,7 @@ def build_vehicle(vs: Vehicles, name: str, domain: str, dm: list | None = None,
     def tag(geoms: list) -> tuple[dict, list]:
         acc: dict[str, list] = {}
         tagged = []  # (verts, faces, part per triangle, part index per triangle, material)
-        for world, faces, owner, tri_pidx, material, _composite in geoms:
+        for world, faces, owner, tri_pidx, material, _composite, uv, look in geoms:
             labels = np.empty(len(world), object)
             for o in set(owner.tolist()):
                 labels[owner == o] = label(o)
@@ -509,13 +520,14 @@ def build_vehicle(vs: Vehicles, name: str, domain: str, dm: list | None = None,
             tri_part = labels[faces[:, 0]]
             tagged.append((world, faces, tri_part, tri_pidx, material))
             for p in set(tri_part.tolist()):
-                acc.setdefault(p, []).append((world, faces[tri_part == p]))
-        from .modelpack import merge
+                on = tri_part == p
+                acc.setdefault(p, []).append((world, faces[on]) if look is None else (world, faces[on], uv, look[on]))
+        from .modelpack import merge_geo
 
         parts = {}
         for p, items in acc.items():
-            v, f = merge(items)
-            parts[p] = (to_frame(v), f)
+            g = merge_geo(items)
+            parts[p] = (to_frame(g[0]),) + tuple(g[1:])
         return parts, tagged
 
     full, tagged = tag(geoms)
@@ -524,7 +536,7 @@ def build_vehicle(vs: Vehicles, name: str, domain: str, dm: list | None = None,
         # A level whose main mesh is not in the install (its buffers stream with a level) is skipped: the next one
         # stands in, or one simplified from the finest.
         unread: set = set()
-        g = _geometry(vs, meshes, root, part_node, k, notes, raw, unread)
+        g = _geometry(vs, meshes, root, part_node, k, notes, raw, unread, looks)
         if id(main) in unread:
             if not any(n.startswith("lower levels") for n in notes):
                 notes.append(f"lower levels of {main.mesh} not in the install")
@@ -687,3 +699,139 @@ def describe(vs: Vehicles, name: str) -> dict:
 def fingerprint(vs: Vehicles, name: str) -> str:
     e = vs.sb.ebx.get(name.lower())
     return hashlib.sha1(repr((name, e.sha1 if e else None)).encode()).hexdigest()[:16]
+
+
+#: Camouflage colour parameters, background first; the weights each gets where the pattern is not read.
+CAMO = ("camobackground", "camocolor1", "camocolor2", "camocolor3")
+CAMO_WEIGHTS = (0.4, 0.2, 0.2, 0.2)
+#: The texture parameters that hold a paint mask (its third channel: where the paint goes), and the camouflage pattern.
+MASK_PARAMS = ("masks", "specular")
+PATTERN_PARAMS = ("camopatterntexture", "camo")
+
+
+class VehicleLooks:
+    """The materials of Battlefield 4 and 1 vehicles (see `looks`): a section's material is its mesh asset's
+    material at the section's index (`legacytexture.LegacyMaterials`), its colour map the one the bundle's variation
+    database or the shader names. The vehicles' grey colour maps take their paint in the shader: the paint mask's
+    third channel says where, the base colour and the camouflage colours what - mixed in the shares the camouflage
+    pattern covers (by its channels; the share each colour gets where the pattern is not in the install is
+    `CAMO_WEIGHTS`). The pattern itself is not laid on: the paint is its average."""
+
+    def __init__(self, vs: Vehicles, largest: int = 1024):
+        from .legacytexture import LegacyMaterials
+
+        self.vs = vs
+        self.gen = vs.install.generation
+        self.mats = LegacyMaterials(vs, self.gen)
+        self.largest = largest
+        self.images: dict = {}
+        self.dbs = {}
+        for name in vs.sb.ebx:
+            if name.endswith("/meshvariationdb_win32"):
+                self.dbs.setdefault(name.rsplit("/", 2)[-2], name)
+        self._materials: dict[str, list] = {}
+        self.unit = None
+
+    def for_unit(self, blueprint: str):
+        from .looks import Looks
+
+        db = self.dbs.get(self.vs.bundle_of(blueprint).lower())
+        if db:
+            self.mats.read_variation_db(db)
+        self.unit = Looks()
+        return self
+
+    @property
+    def items(self) -> list[dict]:
+        return self.unit.items
+
+    def image(self, name: str, alpha: bool = False, largest: int | None = None):
+        from .legacytexture import texture_image
+
+        key = (name, alpha, largest or self.largest)
+        if key not in self.images:
+            try:
+                self.images[key] = texture_image(self.vs.install, self.vs.sb.res, self.vs.sb.chunks, self.gen, name,
+                                                 largest or self.largest, alpha)
+            except (UnsupportedFrostbite, ValueError, KeyError, OSError, struct_error):
+                self.images[key] = None
+                if self.unit is not None:
+                    self.unit.counts["failed"] += 1
+        return self.images[key]
+
+    def paint(self, mat, siblings: list = ()) -> tuple[np.ndarray | None, tuple | None]:
+        """(mask, linear paint colour) of a material, or (None, None) where its shader gives no paint. A camouflaged
+        material that sets no colours of its own (the shader's defaults, which are not in the bundles) takes those of
+        a sibling in the same mesh that does."""
+        v = mat.vectors
+        if "camo" in mat.textures and not any(k in v for k in CAMO):
+            v = next((m.vectors for m in siblings if any(k in m.vectors for k in CAMO)), v)
+        colours = [v.get(k) for k in CAMO]
+        base = v.get("color")
+        if base is not None and colours[0] is None:
+            colours[0] = base
+        have = [(k, c) for k, c in enumerate(colours) if c is not None and len(c) >= 3 and np.isfinite(c[:3]).all()]
+        if not have:
+            return None, None
+        weights = np.array(CAMO_WEIGHTS, np.float64)
+        pattern = next((mat.textures[p] for p in PATTERN_PARAMS if mat.textures.get(p)), None)
+        cover = self.image(pattern, largest=128) if pattern else None
+        if cover is not None:
+            c = cover[..., :3].reshape(-1, 3).astype(np.float64) / 255.0
+            share = (c > 0.5).mean(0)
+            weights = np.array([max(0.0, 1.0 - share.sum()), *share])
+        cols = np.array([np.clip(c[:3], 0, 1) for _k, c in have], np.float64)
+        w = np.array([weights[k] for k, _c in have], np.float64)
+        if w.sum() <= 0:
+            w = np.ones(len(have))
+        paint = tuple(float(x) for x in (cols * w[:, None]).sum(0) / w.sum())
+        mask_name = next((mat.textures[p] for p in MASK_PARAMS if mat.textures.get(p)), None)
+        mask = self.image(mask_name) if mask_name else None
+        return mask, paint
+
+    def second_uv(self, mesh: str, index: int) -> bool:
+        """Whether a section's colour map is laid on by its second texture coordinates: Battlefield 4's camouflaged
+        materials tile the camouflage over the first set and lay the colour map on with the second."""
+        mats = self._materials.get(mesh) or []
+        return self.gen == "bf4" and 0 <= index < len(mats) and "camo" in mats[index].textures
+
+    def of_section(self, mesh: str, index: int, name: str) -> int:
+        from . import looks
+
+        if mesh not in self._materials:
+            self._materials[mesh] = self.mats.materials(mesh)
+        mats = self._materials[mesh]
+        mat = mats[index] if 0 <= index < len(mats) else None
+        kind = looks.kind_of(name, mat.shader if mat else "", (mat.texture or "") if mat else "")
+        if kind == "glass":
+            tint = mat.vectors.get("colortint") if mat else None
+            colour = tuple(float(x) for x in np.clip(np.asarray(tint[:3]) ** (1 / 2.2), 0, 1)) if tint is not None else None
+            return self.unit.index(("glass", colour), lambda: looks.glass(name, colour))
+        image = self.image(mat.texture, alpha=True) if mat is not None and mat.texture else None
+        if image is not None and kind == "light" and np.mean(image[..., :3]) < looks.DARK:
+            image = None
+        if image is None:
+            return self.unit.index(("flat", kind, name.lower() if kind == "light" else ""), lambda: looks.flat(name, kind))
+        mask, paint = self.paint(mat, mats) if kind in ("paint", "decal") else (None, None)
+
+        def make():
+            from .legacytexture import cutout
+
+            im = image
+            if paint is not None:
+                m = None
+                if mask is not None:
+                    from PIL import Image
+
+                    mk = mask[..., 2]
+                    if mk.shape != im.shape[:2]:
+                        mk = np.asarray(Image.fromarray(mk).resize((im.shape[1], im.shape[0]), Image.BILINEAR))
+                    m = mk.astype(np.float32) / 255.0
+                im = looks.painted(im, m, paint)
+            cut = cutout(mat.texture, mat.shader, im)
+            if not cut:
+                im = np.ascontiguousarray(im[..., :3])
+            return looks.textured(mat.texture.rsplit("/", 1)[-1], im, kind, cut,
+                                  key=f"{mat.texture} {paint}" if paint else mat.texture)
+
+        return self.unit.index((mat.texture, paint), make)

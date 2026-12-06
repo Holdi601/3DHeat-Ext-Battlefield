@@ -138,7 +138,7 @@ def _legacy_level(game, install: Path, args) -> int:
         start = time.time()
         print(f"== {name}", flush=True)
         try:
-            model = build_legacy_level(game, name, budget=args.detail_budget or BUDGET)
+            model = build_legacy_level(game, name, budget=args.detail_budget or BUDGET, textures=args.textures)
             if args.out is not None and (len(names) > 1 or args.out.suffix.lower() != ".glb"):
                 out = args.out / f"{model.name}.glb"
             elif args.out is not None:
@@ -536,6 +536,8 @@ def parser() -> argparse.ArgumentParser:
         if verb == "models":
             p.add_argument("--only", nargs="+", help="only the vehicles whose blueprint contains one of these words")
             p.add_argument("--force", action="store_true", help="rewrite vehicles already written")
+            p.add_argument("--no-textures", dest="textures", action="store_false",
+                           help="shapes only: no colour maps and material colours")
 
     p = sub.add_parser("identify", help="say whether a file is a Frostbite table of contents, and what it holds")
     p.add_argument("path", type=Path)
