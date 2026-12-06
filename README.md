@@ -165,10 +165,19 @@ and the real vehicle it stands for, and the soldiers' weapons and gadgets
 (launchers, grenades, explosives, tools, drones, armour; `kind` `weapon` or
 `gadget`, with a class); `model-packs/<game>/` holds one `.glb` per
 vehicle at three levels of detail, split into the parts the viewer moves (hull,
-running gear, turret, gun, rotor), with `model-pack.json`. Battlefield 4 and 1
+antennas, running gear, turret, gun, rotor), with `model-pack.json`. The levels
+are the game's own: the full level is the vehicle's finest mesh level whole
+(nothing simplified), the coarse level the game's next one, the far level the
+first one after that with at least 600 triangles; only a vehicle whose game
+files hold no such level gets one simplified from the level before. A part over
+65,000 vertices is split in pieces (`hull`, `hull.2`, ...). Glass, lamps,
+markings, Battlefield 4 and 1 tracks (posed as built around the wheels) and
+antennas are kept; left out are interiors and cockpits behind the canopy,
+damaged-state copies, shadow and water helpers, a rotor's blur disc, light
+beams, and kits and loadouts the player unlocks or picks. Battlefield 4 and 1
 place the parts by the vehicle's own component tree; Battlefield 6 by its mesh
 (the turret's material, the barrel's bone). The viewer draws them in place of
-its built-in figures. Battlefield 4 and 1 vehicles also carry their hit
+its built-in figures; the rotor spins about its hub. Battlefield 4 and 1 vehicles also carry their hit
 regions (a `dm` node): the surface of each moving part facing each of the
 blueprint's direction zones (front, rear, left, right, top) with the zone's
 health, and each destructible piece with its health. They are made from your own install for your own use and

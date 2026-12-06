@@ -12,7 +12,10 @@ reader does not have, so the parts are found from the mesh itself:
 - running gear: materials naming wheels, tyres or tracks;
 - rotor: materials naming the main rotor's blades; its pivot their centre.
 
-Glass, interiors, lights, destruction debris and first-person cockpits are left out.
+Every level of detail is read: the pack takes the finest whole and the game's own lower levels
+(`modelpack.lods_of`); the joints' pivots come from the finest. Left out: interiors and cockpits (behind the
+canopy), destruction debris and damaged-state copies, first-person parts, shadow and depth-only helpers, decals and
+dirt films, a rotor's blur disc. Glass and lamps are kept: they are part of the shape.
 """
 
 from __future__ import annotations
@@ -24,8 +27,7 @@ from pathlib import Path
 import numpy as np
 
 BASE = re.compile(r"vehicles/([^/_]+)/([^/]+)/art/ob_veh_[^/]+_base_mesh$")
-SKIP = re.compile(r"glass|interior|emissive|light|destruction|ammobelt|ammo_belt|cockpit|decal|1p|shadow|lod|"
-                  r"broken|dirt|blur|disc", re.I)
+SKIP = re.compile(r"interior|destruction|damage|cockpit|decal|1p|shadow|zonly|lod|broken|dirt|blur|disc", re.I)
 TURRET = re.compile(r"turret", re.I)
 GEAR = re.compile(r"wheel|tyre|tire|track", re.I)
 ROTOR = re.compile(r"rotorblade|mainrotor|main_rotor|rotor_main", re.I)
@@ -79,25 +81,46 @@ def describe(vid: str, mesh: str) -> dict:
             "mesh": mesh}
 
 
-def build(cat, mesh_name: str, domain: str, cls: str) -> tuple[dict, dict, list[str]]:
-    from .frostbitemesh import decode_sections, read_meshset
+def build(cat, mesh_name: str, domain: str, cls: str, raw: bool = False) -> tuple[list, dict, list[str]]:
+    """([(level, {part: (verts, faces)})] for every level of detail of the vehicle's mesh, finest first, in the figure
+    frame; the pivots (of the finest); notes). `raw`: every drawn section of the finest level, nothing left out."""
+    from .frostbitemesh import read_meshset
 
     e = cat.res[mesh_name]
-    res = cat.read(e.location)
-    mesh = read_meshset(res, mesh_name)
-    lod = mesh.lods[0]
-    buf = cat.chunk(lod.chunk)
+    mesh = read_meshset(cat.read(e.location), mesh_name)
+    out, pivots, notes = [], {}, []
+    for k, lod in enumerate(mesh.lods[:1] if raw else mesh.lods):
+        try:
+            buf = cat.chunk(lod.chunk)
+            parts, piv, why = _level(lod, buf, mesh_name, domain, cls, raw)
+        except Exception as exc:  # noqa: BLE001 - a lower level that does not read is left to the others
+            if k == 0:
+                raise
+            notes.append(f"level {k}: {exc}")
+            continue
+        if k == 0:
+            pivots, notes = piv, why + notes
+        if parts:
+            out.append((k, parts))
+    return out, pivots, notes
+
+
+def _level(lod, buf: bytes, mesh_name: str, domain: str, cls: str, raw: bool = False) -> tuple[dict, dict, list[str]]:
+    from .frostbitemesh import decode_sections
+
     groups: dict[str, list] = {"hull": [], "gear": [], "turret": [], "rotor": []}
     turret_bones: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
     notes: list[str] = []
     for g in decode_sections(lod, buf, mesh_name):
         s = lod.sections[g.index]
         mat = s.material or ""
-        if SKIP.search(mat):
+        if SKIP.search(mat) and not raw:
             continue
         v = to_frame(np.asarray(g.positions, np.float64))
         f = np.asarray(g.faces, np.int64).reshape(-1, 3)
-        if domain == "ground" and TURRET.search(mat) and cls not in ("car",):
+        if raw:
+            groups["hull"].append((v, f))
+        elif domain == "ground" and TURRET.search(mat) and cls not in ("car",):
             bones = None
             for usage, _fmt, off, stream in s.elements:
                 if usage == 2:

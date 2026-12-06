@@ -14,7 +14,12 @@ to its parent (Frostbite's linear transform: right, up, forward, translation; ro
   (`RotationAxis` 1: a turret) or x (0: a gun);
 - `TrackWheelComponentData`, `WheelComponentData`: running gear;
 - `MeshComponentData`: a mesh, composite (`CompositeMeshAsset`: each vertex names its part in its blend index, and
-  lies in that part's own frame) or skinned (the tracks, in bind pose).
+  lies in that part's own frame) or skinned (antennas, stowage: in bind pose, in the component's frame);
+- `TrackComponentData`, `CharacterMeshComponentData`: a skinned mesh (a track loop, in its bind pose around the
+  wheels) in the component's frame.
+
+Every level of detail of the meshes is read: the vehicle's level k is each mesh's level k (or its last); the pack
+takes the finest whole and the game's own lower levels (`modelpack.lods_of`).
 
 So a vertex's place on the vehicle is its part's chain of transforms; the part's place in the tree says whether it
 turns with the turret, rises with the gun or is running gear. The frame is Frostbite's (x, y up, z forward; the
@@ -29,6 +34,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from struct import error as struct_error
 from pathlib import Path
 
 import numpy as np
@@ -92,11 +98,23 @@ KIND = (
 )
 #: Blueprints that are not vehicles one rides: guided missiles and drones flown from a launcher or a gunner's seat.
 NOT_VEHICLE = re.compile(r"hellfire|agm-|_tv$|missile|_pod$|supplydrop|ucav|eod_bot|_mav$|suav", re.I)
-SKIP_MATERIAL = re.compile(r"glass|decal|logo|light|infra|shadow|flir|_lod_|cockpit|interior|pilot|driver|"
-                           r"rotorblur|blur|disc|reactive_armor|cage|camonet|camo_net", re.I)
+#: Sections that are not the vehicle as it stands: shadow and water occluder helpers, the cockpit and interior behind
+#: the canopy and crew, a rotor's blur disc, and unlockable kits (reactive armour, cages, camouflage nets). Glass,
+#: lamps, decals, markings and soot are kept: they are part of the shape (a marking fills its own cut-out in the hull).
+SKIP_MATERIAL = re.compile(r"shadow|_lod_|cockpit|interior|pilot|driver(?!_?port)|"
+                           r"rotorblur|blur|disc|reactive_armor|cage|camonet|camo_net|wateroc|"
+                           r"lightcone|light_cone|lightbeam|flare", re.I)
+#: Components that draw a mesh of their own.
+MESH_COMPONENTS = {"MeshComponentData", "TrackComponentData", "CharacterMeshComponentData",
+                   "CharacterAnimatableMeshProxyComponentData"}
+AERIAL = re.compile(r"antenna|aerial|whip", re.I)
+#: Meshes that are an effect, not a body: a lamp's light beam.
+EFFECT_MESH = re.compile(r"beam_mesh|lightbeam|lightcone|light_cone|lensflare", re.I)
+#: Components left out with all under them: cameras, effects, lights, sounds, logic, weapons, and unlocks (kits and
+#: loadouts the player picks: Battlefield 1's packages). A stance filter (what a seat's view shows) is walked through.
 SKIP_TYPES = {
     "EffectComponentData", "CameraComponentData", "UnlockComponentData", "LightComponentData",
-    "LensFlareComponentData", "VehicleExitPointComponentData", "StanceFilterComponentData", "CameraComponentSoundData",
+    "LensFlareComponentData", "VehicleExitPointComponentData", "BFUnlockComponentData", "CameraComponentSoundData",
     "AlternateCameraViewData", "LocatorComponentData", "SupplySphereComponentData", "SpottingComponentData",
     "PlayerLogoComponentData", "RadarSweepComponentData", "BlockSpottingComponentData", "FlagComponentData",
     "LocalWindForceSphereComponentData", "LockingTargetComponentData", "WeaponComponentData",
@@ -211,6 +229,15 @@ class Vehicles:
         b = e.bundle if e else ""
         return b.rsplit("/", 1)[-1]
 
+    def mesh_levels(self, mesh_ebx: str) -> int:
+        """How many levels of detail a mesh asset has (0 when it is not in the install)."""
+        from .legacymesh import read_meshset
+
+        e = self.sb.res.get(mesh_ebx.lower())
+        if e is None:
+            return 0
+        return len(read_meshset(self.install.payload(e), self.install.generation, mesh_ebx).lods)
+
     def mesh_geometry(self, mesh_ebx: str, lod_index: int = 0):
         """(sections' (positions, faces, part index per vertex), kind) of a mesh asset's MeshSet res."""
         from .frostbitemesh import decode_sections
@@ -292,7 +319,7 @@ def component_tree(vs: Vehicles, part, ve) -> _Node:
             if isinstance(hi, dict) and isinstance(hi.get("PartIndex"), int) and 0 <= hi["PartIndex"] < 0xFFFF:
                 root.hidden.add(hi["PartIndex"])
             n.axis = 10 + int(x.get("RotationAxis", 0))
-        if x.type == "MeshComponentData":
+        if x.type in MESH_COMPONENTS:
             n.mesh = mesh_name(x.get("Mesh"))
             n.skinned = x.get("Skeleton") is not None
         parent.kids.append(n)
@@ -321,9 +348,62 @@ def _ancestors(n: _Node):
 GEAR = {"TrackWheelComponentData", "WheelComponentData", "TrackComponentData", "TireTrailVehicleComponentData"}
 
 
-def build_vehicle(vs: Vehicles, name: str, domain: str, dm: list | None = None) -> tuple[dict, dict, list[str]]:
-    """({part: (verts, faces)} in the figure frame, pivots, notes) of one blueprint; its hit regions are appended
-    to `dm` when a list is given (`hit_regions`)."""
+def _geometry(vs: Vehicles, meshes: list[_Node], root: _Node, part_node: dict, lod: int, notes: list[str],
+              raw: bool = False, unread: set | None = None) -> list:
+    """Level `lod` of every mesh (each mesh's last level where it has fewer), placed on the vehicle: [(verts, faces,
+    owner node per vertex, part index per triangle, material, composite)] in the game's frame. `raw` keeps every drawn
+    section (the game's whole model as it stands, to compare the pack with). The meshes not read go to `unread`."""
+    geoms = []
+    for mn in meshes:
+        if not raw and EFFECT_MESH.search(mn.mesh.rsplit("/", 1)[-1]):
+            continue
+        secs = None
+        for k in range(lod, -1, -1):
+            # A level of a mesh not in the install: its next finer level stands in.
+            try:
+                secs = vs.mesh_geometry(mn.mesh, k)
+                break
+            except (UnsupportedFrostbite, ValueError, IndexError, KeyError) as e:
+                if lod == 0:
+                    notes.append(f"{mn.mesh}: {e}")
+                if unread is not None and k == lod:
+                    unread.add(id(mn))
+        if secs is None:
+            continue
+        for pos, faces, pidx, material in secs:
+            if not raw and SKIP_MATERIAL.search(material or ""):
+                continue
+            if pidx is not None and not mn.skinned and mn is root:
+                # Composite: each vertex in its part's frame. A part no component places (an unlock's or a weapon's
+                # piece: missiles, kits) and a rotor's blur disc are left out.
+                world = pos.copy()
+                owner = np.empty(len(pos), object)
+                off = set(root.hidden) | {int(pi) for pi in np.unique(pidx) if int(pi) not in part_node}
+                if off:
+                    keep = ~np.isin(pidx, list(off))
+                    faces = faces[keep[faces].all(1)]
+                for pi in np.unique(pidx):
+                    sel = pidx == pi
+                    pn = part_node.get(int(pi))
+                    m = pn.world if pn is not None else mn.world
+                    world[sel] = pos[sel] @ m[:3, :3] + m[3, :3]
+                    owner[sel] = pn if pn is not None else mn
+                geoms.append((world, faces, owner, pidx[faces[:, 0]] if len(faces) else np.zeros(0, np.int64), material,
+                              True))
+            else:
+                # A rigid mesh, or a skinned one (tracks, antennas) in its bind pose: in its component's frame.
+                world = pos @ mn.world[:3, :3] + mn.world[3, :3]
+                owner = np.empty(len(pos), object)
+                owner[:] = mn
+                geoms.append((world, faces, owner, np.full(len(faces), -1, np.int64), material, False))
+    return geoms
+
+
+def build_vehicle(vs: Vehicles, name: str, domain: str, dm: list | None = None,
+                  raw: bool = False) -> tuple[list, dict, list[str]]:
+    """([(level, {part: (verts, faces)})] for every level of detail the vehicle's meshes have, finest first, in the
+    figure frame; pivots; notes) of one blueprint. Its hit regions (from the finest level) are appended to `dm` when a
+    list is given (`hit_regions`). `raw`: every drawn section of every mesh, nothing left out (one level)."""
     part = vs.partition(name)
     ve = part.of_type("VehicleEntityData")[0]
     root = component_tree(vs, part, ve)
@@ -333,54 +413,33 @@ def build_vehicle(vs: Vehicles, name: str, domain: str, dm: list | None = None) 
         for pi in n.parts:
             part_node.setdefault(pi, n)
     notes: list[str] = []
-    # Unlockable kits (armour cages, extra plates) are not the vehicle as it spawns.
-    # Skinned meshes (tracks) are left out: their bind pose is not where they show; the road wheels are drawn.
-    meshes = [n for n in nodes if n.mesh and not n.skinned and not re.search(r"/kits?/|kitunlock|_kit\d", n.mesh)]
+    # Unlockable kits (armour cages, extra plates) are not the vehicle as it spawns: they sit under unlock components,
+    # which the tree leaves out; kit meshes named so outside them (a tank's antennas, stowage) are its default look.
+    meshes = [n for n in nodes if n.mesh]
     if not meshes:
         raise UnsupportedFrostbite("no mesh component")
+    main = root if root.mesh else meshes[0]
+    try:
+        levels = 1 if raw else max(1, vs.mesh_levels(main.mesh))
+    except (UnsupportedFrostbite, ValueError, IndexError, KeyError, struct_error):
+        levels = 1
 
     def role(n: _Node | None) -> str:
-        r = "hull"
         for a in _ancestors(n):
             if a.type in GEAR:
                 return "gear"
-        return r
+        if n is not None and n.mesh and n is not root and n.skinned and re.search(r"track", n.mesh.rsplit("/", 1)[-1]):
+            return "gear"
+        if n is not None and n.mesh and n is not root and AERIAL.search(n.mesh.rsplit("/", 1)[-1]):
+            return "aerial"
+        return "hull"
 
-    acc: dict[str, list] = {}
-    per_joint: dict[int, int] = {}  # id(yaw/pitch node) -> vertices under it
-    joint_of: dict[int, _Node] = {}
-    geoms = []
-    for mn in meshes:
-        try:
-            secs = vs.mesh_geometry(mn.mesh)
-        except (UnsupportedFrostbite, ValueError, IndexError, KeyError) as e:
-            notes.append(f"{mn.mesh}: {e}")
-            continue
-        for pos, faces, pidx, material in secs:
-            if SKIP_MATERIAL.search(material or ""):
-                continue
-            if pidx is not None and not mn.skinned:
-                # Composite: each vertex in its part's frame.
-                world = pos.copy()
-                owner = np.empty(len(pos), object)
-                keep = ~np.isin(pidx, list(root.hidden)) if root.hidden else np.ones(len(pidx), bool)
-                faces = faces[keep[faces].all(1)]
-                for pi in np.unique(pidx):
-                    sel = pidx == pi
-                    pn = part_node.get(int(pi))
-                    m = pn.world if pn is not None else mn.world
-                    world[sel] = pos[sel] @ m[:3, :3] + m[3, :3]
-                    owner[sel] = pn if pn is not None else mn
-                geoms.append((world, faces, owner, pidx[faces[:, 0]] if len(faces) else np.zeros(0, np.int64), material))
-            else:
-                # A skinned mesh (tracks) lies in the model's frame in its bind pose.
-                world = pos if mn.skinned else pos @ mn.world[:3, :3] + mn.world[3, :3]
-                owner = np.empty(len(pos), object)
-                owner[:] = mn
-                geoms.append((world, faces, owner, np.full(len(faces), -1, np.int64), material))
+    geoms = _geometry(vs, meshes, root, part_node, 0, notes, raw)
     if not geoms:
         raise UnsupportedFrostbite("no geometry read: " + "; ".join(notes[:2]))
     # Joints: the yaw joint with the most vertices under it is the turret; the pitch joint under it with the most, the gun.
+    per_joint: dict[int, int] = {}  # id(yaw/pitch node) -> vertices under it
+    joint_of: dict[int, _Node] = {}
     for world, faces, owner, *_ in geoms:
         for o in set(owner.tolist()):
             cnt = int((owner == o).sum())
@@ -422,43 +481,62 @@ def build_vehicle(vs: Vehicles, name: str, domain: str, dm: list | None = None) 
             rotor = max(rotors, key=spread)
             if spread(rotor) < 1.0:
                 rotor = None
-    tagged = []  # (verts, faces, part per triangle, part index per triangle, material)
-    for world, faces, owner, tri_pidx, material in geoms:
-        labels = np.empty(len(world), object)
-        cache: dict[int, str] = {}
-        for o in set(owner.tolist()):
-            if id(o) not in cache:
-                anc = list(_ancestors(o))
-                if rotor is not None and rotor in anc:
-                    cache[id(o)] = "rotor"
-                elif pitch is not None and pitch in anc:
-                    cache[id(o)] = "gun"
-                elif yaw is not None and yaw in anc:
-                    cache[id(o)] = "turret"
-                else:
-                    cache[id(o)] = role(o)
-            labels[owner == o] = cache[id(o)]
-        if domain == "ground":
-            # Track links laid out flat under the vehicle (no part of the tree places them) are left out.
-            up = (world[faces][:, :, 1] > -0.05).any(1)
-            faces, tri_pidx = faces[up], tri_pidx[up]
-        # A triangle goes with its first vertex's part.
-        tri_part = labels[faces[:, 0]]
-        tagged.append((world, faces, tri_part, tri_pidx, material))
-        for p in set(tri_part.tolist()):
-            acc.setdefault(p, []).append((world, faces[tri_part == p]))
-    from .modelpack import merge
+    if raw:
+        yaw = pitch = rotor = None
+    cache: dict[int, str] = {}
 
-    parts = {}
-    for p, items in acc.items():
-        v, f = merge(items)
-        parts[p] = (to_frame(v), f)
+    def label(o: _Node) -> str:
+        if id(o) not in cache:
+            anc = list(_ancestors(o))
+            if rotor is not None and rotor in anc:
+                cache[id(o)] = "rotor"
+            elif pitch is not None and pitch in anc:
+                cache[id(o)] = "gun"
+            elif yaw is not None and yaw in anc:
+                cache[id(o)] = "turret"
+            else:
+                cache[id(o)] = role(o)
+        return cache[id(o)]
+
+    def tag(geoms: list) -> tuple[dict, list]:
+        acc: dict[str, list] = {}
+        tagged = []  # (verts, faces, part per triangle, part index per triangle, material)
+        for world, faces, owner, tri_pidx, material, _composite in geoms:
+            labels = np.empty(len(world), object)
+            for o in set(owner.tolist()):
+                labels[owner == o] = label(o)
+            # A triangle goes with its first vertex's part.
+            tri_part = labels[faces[:, 0]]
+            tagged.append((world, faces, tri_part, tri_pidx, material))
+            for p in set(tri_part.tolist()):
+                acc.setdefault(p, []).append((world, faces[tri_part == p]))
+        from .modelpack import merge
+
+        parts = {}
+        for p, items in acc.items():
+            v, f = merge(items)
+            parts[p] = (to_frame(v), f)
+        return parts, tagged
+
+    full, tagged = tag(geoms)
+    out = [(0, full)]
+    for k in range(1, levels):
+        # A level whose main mesh is not in the install (its buffers stream with a level) is skipped: the next one
+        # stands in, or one simplified from the finest.
+        unread: set = set()
+        g = _geometry(vs, meshes, root, part_node, k, notes, raw, unread)
+        if id(main) in unread:
+            if not any(n.startswith("lower levels") for n in notes):
+                notes.append(f"lower levels of {main.mesh} not in the install")
+            continue
+        if g:
+            out.append((k, tag(g)[0]))
     pivots = {}
-    if yaw is not None and "turret" in parts:
+    if yaw is not None and "turret" in full:
         pivots["turret"] = [round(float(x), 4) for x in to_frame(yaw.world[3:4, :3])[0]]
-    if pitch is not None and "gun" in parts:
+    if pitch is not None and "gun" in full:
         pivots["gun"] = [round(float(x), 4) for x in to_frame(pitch.world[3:4, :3])[0]]
-    if rotor is not None and "rotor" in parts:
+    if rotor is not None and "rotor" in full:
         pivots["rotor"] = [round(float(x), 4) for x in to_frame(rotor.world[3:4, :3])[0]]
     if dm is not None:
         health: dict[int, tuple[float, bool]] = {}
@@ -466,7 +544,7 @@ def build_vehicle(vs: Vehicles, name: str, domain: str, dm: list | None = None) 
             for pi, h in n.health.items():
                 health.setdefault(pi, h)
         dm.extend(hit_regions(tagged, health, zones(ve)))
-    return parts, pivots, notes
+    return out, pivots, notes
 
 
 #: The blueprint's direction zones (`<Front|Rear|Left|Right|Top>HealthZone`): which way a hit comes from on the vehicle.

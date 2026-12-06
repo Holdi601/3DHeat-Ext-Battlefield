@@ -3,12 +3,18 @@ A local model pack and catalogue in 3DHeat's formats, shared by the `models` and
 
 Model pack: a folder with `model-pack.json` (`{format: "3dheat-model-pack", version: 1, game, gameBuild, source,
 units: {<unit id>: {file, name, names, displayName, kind, type, domain, key, aliases, parts, box, pivots, length,
-width, height, tris}}}`; `name` is the real vehicle's name, the same in every game's pack) and one
+width, height, tris, sourceLods}}}`; `name` is the real vehicle's name, the same in every game's pack) and one
 `.glb` per unit. A unit's file has a root node `unit` (extras: the index entry) with children `lod0`, `lod1`,
-`lod2` (full, coarse, far), each holding one mesh node per part: `hull`, `gear` (wheels and tracks), `turret`
-(extras {joint: "yaw", pivot}), `gun` (extras {joint: "pitch", pivot, parent}) and `rotor` (extras {joint: "spin",
-pivot}); and an optional child `dm` with one node per hit region, `dm:<name>`, extras {part, group}. Positions are
-float32 metres in the viewer's figure frame (x forward, y up, z right) about the unit's own origin.
+`lod2` (full, coarse, far; extras {triangles, sourceLod, simplified}), each holding one mesh node per part: `hull`,
+`aerial` (antennas), `gear` (wheels and tracks), `turret` (extras {joint: "yaw", pivot}), `gun` (extras {joint:
+"pitch", pivot, parent}) and `rotor` (extras {joint: "spin", spin: "rotor", pivot, axis, diameter}); a hull, aerial or
+gear part over `VERT_CAP` vertices is split into `hull`, `hull.2`, ... (the viewer packs a part in 16 bits). An
+optional child `dm` holds one node per hit region, `dm:<name>`, extras {part, group}. Positions are float32 metres in
+the viewer's figure frame (x forward, y up, z right) about the unit's own origin.
+
+The levels are the game's own: full = the mesh's finest level of detail whole (never simplified), coarse = its next
+level, far = the first level after that with at least `FAR_MIN` triangles (`lod_chain`). Only a mesh without such a
+level gets one simplified from the level before.
 
 Catalogue: `catalog.json` (`{format: "3dheat-catalog", version: 1, game, gameBuild, source, items: [{id, kind,
 name, class, nation, key, model, numbers}]}`). `key` is the real-world name of the vehicle or weapon (like
@@ -29,10 +35,16 @@ import numpy as np
 
 PACK_FORMAT = "3dheat-model-pack"
 CATALOG_FORMAT = "3dheat-catalog"
-PARTS = ("hull", "gear", "turret", "gun", "rotor")
-#: Triangles per level of detail (full, coarse, far), by domain.
-BUDGET = {"person": (8000, 2000, 500), "ground": (14000, 2600, 700), "air": (16000, 3000, 800),
-          "heli": (16000, 3000, 800), "sea": (30000, 6000, 1500), "item": (3000, 800, 200)}
+PARTS = ("hull", "aerial", "gear", "turret", "gun", "rotor")
+#: Triangles of a simplified level, by domain (coarse, far): only for a mesh the game gives no such level of.
+BUDGET = {"person": (2000, 500), "ground": (2600, 700), "air": (3000, 800), "heli": (3000, 800), "sea": (6000, 1500),
+          "item": (800, 200)}
+#: The viewer packs a part's positions in 16 bits and its indices in u16: a part holds at most this many vertices.
+VERT_CAP = 65000
+#: The far level: the game's first level after the coarse one with at least this many triangles.
+FAR_MIN = 600
+#: Parts that do not move: one over `VERT_CAP` is split in chunks (`hull`, `hull.2`, ...), drawn alike by the viewer.
+STATIC = ("hull", "aerial", "gear")
 
 
 def norm_key(s: str) -> str:
@@ -77,7 +89,10 @@ def simplify(parts: dict, budget: int) -> dict:
     total = tris(parts)
     if total <= budget:
         return parts
-    import fast_simplification
+    try:
+        import fast_simplification
+    except ImportError:  # an optional dependency: without it the parts stay whole
+        return parts
 
     weight = {"gun": 3.0, "turret": 1.5, "rotor": 2.0}
     ratio = budget / total
@@ -108,17 +123,97 @@ def simplify(parts: dict, budget: int) -> dict:
     return out
 
 
-def lods_of(parts: dict, domain: str) -> list[dict]:
-    """Three levels of detail from one full-detail part set, each within its budget and 16-bit indexable."""
+def lod_chain(counts: list[int]) -> list[int]:
+    """The game's levels used as full, coarse and far, by their triangles: the finest (level 0), the next level with
+    fewer triangles, then the first level after that with at least `FAR_MIN` triangles (else the next one)."""
+    if not counts:
+        return []
+    chain = [0]
+    rest = [i for i in range(1, len(counts)) if 0 < counts[i] < counts[0]]
+    if rest:
+        chain.append(rest[0])
+        tail = rest[1:]
+        far = [i for i in tail if counts[i] >= FAR_MIN]
+        if far:
+            chain.append(far[0])
+        elif tail:
+            chain.append(tail[0])
+    return chain
+
+
+def _chunks(v: np.ndarray, f: np.ndarray, cap: int) -> list[tuple[np.ndarray, np.ndarray]]:
+    """A mesh cut by its faces, in order, into pieces of at most `cap` vertices each (every triangle kept whole)."""
     out = []
-    src = parts
-    for budget in BUDGET.get(domain, BUDGET["ground"]):
-        lod = simplify(src, budget)
-        while any(len(v) >= 65535 for v, _ in lod.values()):
-            lod = simplify(lod, int(tris(lod) * 0.7))
-        out.append(lod)
-        src = lod
+    k = 0
+    while k < len(f):
+        j = min(len(f), k + int(cap * 1.8))
+        used = np.unique(f[k:j])
+        while len(used) > cap and j - k > 1:
+            j = k + max(1, int((j - k) * 0.85))
+            used = np.unique(f[k:j])
+        out.append((v[used], np.searchsorted(used, f[k:j]).astype(np.int64).reshape(-1, 3)))
+        k = j
     return out
+
+
+def fit_parts(parts: dict, cap: int = VERT_CAP) -> tuple[dict, bool]:
+    """Every part under `cap` vertices: a static part (hull, aerial, gear) over it is split in chunks (`hull`,
+    `hull.2`, ...), a jointed one (turret, gun, rotor) simplified just enough. Returns the parts and whether anything
+    was simplified."""
+    out: dict = {}
+    cut = False
+    for name, (v, f) in parts.items():
+        if len(v) <= cap:
+            out[name] = (v, f)
+            continue
+        base = name.split(".")[0]
+        if base in STATIC:
+            for k, piece in enumerate(_chunks(v, f, cap)):
+                nm = name if k == 0 else f"{base}.{k + 1}"
+                while k and (nm in parts or nm in out):
+                    nm = f"{nm}_{k + 1}"
+                out[nm] = piece
+            continue
+        cur = (v, f)
+        for _ in range(4):
+            if len(cur[0]) <= cap:
+                break
+            nxt = simplify({name: cur}, int(len(cur[1]) * cap / len(cur[0]) * 0.9))[name]
+            if len(nxt[0]) >= len(cur[0]):
+                break
+            cur, cut = nxt, True
+        v2, f2 = cur
+        step = float(np.linalg.norm(v2.max(0) - v2.min(0))) / 4096 if len(v2) else 1.0
+        while len(v2) > cap:
+            # Last resort: corners snapped to a grid, finer first.
+            v2, f2 = weld(v2, f2, step)
+            step *= 2
+            cut = True
+        out[name] = (v2, f2)
+    return out, cut
+
+
+def lods_of(levels: list[tuple[int, dict]], domain: str) -> list[tuple[int, dict, bool]]:
+    """The full, coarse and far levels as (the game's level, parts, simplified) from the game's own levels
+    [(level index, parts)]: `lod_chain`; a level the game has none for is simplified from the one before."""
+    levels = [(i, p) for i, p in levels if tris(p)]
+    if not levels:
+        return []
+    chain = lod_chain([tris(p) for _i, p in levels])
+    out = [(levels[k][0], levels[k][1], False) for k in chain]
+    budgets = BUDGET.get(domain, BUDGET["ground"])
+    while len(out) < 3:
+        src, last, _s = out[-1]
+        want = min(budgets[len(out) - 1], max(12, tris(last) // 3))
+        lod = simplify(last, want)
+        out.append((src, lod, tris(lod) < tris(last)))
+    return out
+
+
+def part_rank(name: str) -> tuple[int, int, str]:
+    """The order parts are written in: unnumbered first, then by number; within a number in `PARTS` order."""
+    base, _, k = name.partition(".")
+    return (int(k) if k.isdigit() else 0, PARTS.index(base) if base in PARTS else 9, name)
 
 
 class _Bin:
@@ -151,9 +246,28 @@ class _Bin:
         return {"primitives": [{"attributes": {"POSITION": pa}, "indices": len(self.accessors) - 1, "mode": 4}]}
 
 
+def joints_of(pivots: dict, full: dict) -> dict:
+    """The joint extras of the parts: the turret turns about its pivot, the gun rises on it, the rotor spins about
+    the vertical through its hub."""
+    out = {}
+    if "turret" in pivots:
+        out["turret"] = {"joint": "yaw", "pivot": pivots["turret"]}
+    if "gun" in pivots:
+        out["gun"] = {"joint": "pitch", "pivot": pivots["gun"], "parent": "turret" if "turret" in pivots else None}
+    if "rotor" in pivots:
+        ex = {"joint": "spin", "spin": "rotor", "pivot": pivots["rotor"], "axis": [0.0, 1.0, 0.0]}
+        if "rotor" in full and len(full["rotor"][0]):
+            d = np.asarray(full["rotor"][0], np.float64) - np.asarray(pivots["rotor"], np.float64)
+            ex["diameter"] = round(2 * float(np.hypot(d[:, 0], d[:, 2]).max()), 3)
+        out["rotor"] = ex
+    return out
+
+
 def write_unit_glb(path: Path, lods: list[dict], pivots: dict, meta: dict, asset_extras: dict,
-                   dm: list | None = None) -> int:
-    """Writes one unit; `dm` is a list of (name, verts, faces, extras). Returns the file's size."""
+                   dm: list | None = None, sources: list[tuple[int, bool]] | None = None) -> int:
+    """Writes one unit; `dm` is a list of (name, verts, faces, extras), `sources` each level's (game level,
+    simplified). Returns the file's size."""
+    joints = joints_of(pivots, lods[0] if lods else {})
     b = _Bin()
     meshes: list[dict] = []
     nodes: list[dict] = [{"name": "unit", "children": [], "extras": meta}]
@@ -170,19 +284,13 @@ def write_unit_glb(path: Path, lods: list[dict], pivots: dict, meta: dict, asset
         return len(nodes) - 1
 
     for k, lod in enumerate(lods):
-        li = node(f"lod{k}", 0, extras={"triangles": tris(lod)})
-        for part in PARTS:
-            if part not in lod or not len(lod[part][1]):
+        src, simplified = (sources[k] if sources and k < len(sources) else (k, False))
+        li = node(f"lod{k}", 0, extras={"triangles": tris(lod), "sourceLod": src, "simplified": simplified})
+        for part in sorted(lod, key=part_rank):
+            if not len(lod[part][1]):
                 continue
             v, f = lod[part]
-            ex = None
-            if part == "turret" and "turret" in pivots:
-                ex = {"joint": "yaw", "pivot": pivots["turret"]}
-            elif part == "gun" and "gun" in pivots:
-                ex = {"joint": "pitch", "pivot": pivots["gun"], "parent": "turret" if "turret" in pivots else None}
-            elif part == "rotor" and "rotor" in pivots:
-                ex = {"joint": "spin", "pivot": pivots["rotor"]}
-            node(part, li, v, f, ex)
+            node(part, li, v, f, joints.get(part))
     if dm:
         di = node("dm", 0)
         for name, v, f, ex in dm:
@@ -237,16 +345,27 @@ class Pack:
         return bool(e and e.get("fingerprint") == fingerprint and e.get("source") == self.index["source"]
                     and (self.folder / e["file"]).is_file())
 
-    def add(self, unit: str, parts: dict, domain: str, kind: str, key: str = "", pivots: dict | None = None,
+    def add(self, unit: str, levels, domain: str, kind: str, key: str = "", pivots: dict | None = None,
             aliases: list | None = None, dm: list | None = None, fingerprint: str = "", extra: dict | None = None,
             anchor: str | None = None) -> dict:
-        """Simplifies `parts` ({part: (verts, faces)}, figure frame) to three levels and writes the unit."""
+        """Writes the unit from the game's levels of detail: `levels` is [(level index, {part: (verts, faces)})] in
+        the figure frame, finest first (or one part set: the finest only). The full level is the finest whole;
+        coarse and far are the game's own (`lods_of`); a part over `VERT_CAP` vertices is split (`fit_parts`)."""
         pivots = pivots or {}
-        parts = {p: weld(*parts[p]) for p in parts if len(parts[p][1])}
-        parts = {p: x for p, x in parts.items() if len(x[1])}
-        if not parts:
+        if isinstance(levels, dict):
+            levels = [(0, levels)]
+        welded = []
+        for li, parts in levels:
+            parts = {p: weld(*parts[p]) for p in parts if len(parts[p][1])}
+            welded.append((li, {p: x for p, x in parts.items() if len(x[1])}))
+        chosen = lods_of(welded, domain)
+        if not chosen:
             raise ValueError("no geometry")
-        lods = lods_of(parts, domain)
+        lods, sources = [], []
+        for src, parts, simplified in chosen:
+            fitted, cut = fit_parts(parts)
+            lods.append(fitted)
+            sources.append((src, simplified or cut))
         allv = np.concatenate([v for v, _ in lods[0].values()])
         lo, hi = allv.min(0), allv.max(0)
         fname = re.sub(r"[^a-z0-9_.-]", "_", unit.lower()) + ".glb"
@@ -256,13 +375,14 @@ class Pack:
             "box": [round(float(x), 4) for x in (*lo, *hi)], "pivots": pivots,
             "length": round(float(hi[0] - lo[0]), 3), "width": round(float(hi[2] - lo[2]), 3),
             "height": round(float(hi[1] - lo[1]), 3),
-            "parts": sorted(lods[0]), "tris": [tris(x) for x in lods], "dm": len(dm or []),
+            "parts": sorted(lods[0], key=part_rank), "tris": [tris(x) for x in lods], "dm": len(dm or []),
+            "sourceLods": [src for src, _s in sources],
         }
         if extra:
             meta.update(extra)
         size = write_unit_glb(self.folder / fname, lods, pivots, {"unit": unit, **meta},
                               {"source": self.index["source"], "version": 1, "game": self.index["game"],
-                               "gameBuild": self.index["gameBuild"], "unit": unit, "scale": 1}, dm)
+                               "gameBuild": self.index["gameBuild"], "unit": unit, "scale": 1}, dm, sources)
         self.bytes += size
         entry = {**meta, "file": fname, "aliases": sorted(set(aliases or [])), "fingerprint": fingerprint,
                  "gameBuild": self.index["gameBuild"], "source": self.index["source"],

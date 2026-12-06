@@ -162,8 +162,8 @@ def models(args) -> int:
                 continue
             try:
                 dm: list = []
-                parts, pivots, notes = build_vehicle(vs, bp, d["domain"], dm)
-                e = pack.add(d["id"], parts, d["domain"], d["class"], key=d["key"], pivots=pivots, dm=dm, fingerprint=fp,
+                levels, pivots, notes = build_vehicle(vs, bp, d["domain"], dm)
+                e = pack.add(d["id"], levels, d["domain"], d["class"], key=d["key"], pivots=pivots, dm=dm, fingerprint=fp,
                              extra={"name": d["name"], "nation": d["nation"], "blueprint": bp, "notes": notes[:4]})
                 done += 1
                 print(f"  {d['id']}: {e['parts']} {e['tris']} tris, {e['dm']} hit regions, "
@@ -196,8 +196,8 @@ def _models6(install: Path, folder: str, root: Path, args) -> int:
             same += 1
             continue
         try:
-            parts, pivots, notes = build(cat, mesh, d["domain"], d["class"])
-            e = pack.add(vid, parts, d["domain"], d["class"], key=d["key"], pivots=pivots, fingerprint=fp,
+            levels, pivots, notes = build(cat, mesh, d["domain"], d["class"])
+            e = pack.add(vid, levels, d["domain"], d["class"], key=d["key"], pivots=pivots, fingerprint=fp,
                          extra={"name": d["name"], "nation": d["nation"], "mesh": mesh, "notes": notes})
             done += 1
             print(f"  {vid}: {e['parts']} {e['tris']} tris, {e['length']} x {e['width']} x {e['height']} m", flush=True)

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.8.0
+
+- Vehicle models at the game's own detail (`models`): the full level is the vehicle's finest mesh level whole (about
+  24,000-80,000 triangles, was cut to 14,000-16,000), the coarse and far levels are the game's own next levels (the far
+  one: the first after the coarse one with at least 600 triangles); a level is simplified only where the game files
+  have none. A part over 65,000 vertices is split in pieces (`hull`, `hull.2`, ...). Each level names the game level it
+  comes from (`sourceLod`, `simplified`; `sourceLods` in `model-pack.json`).
+- Nothing visible is left out any more: glass, lamps, markings and soot (a marking fills its own cut-out in the hull),
+  Battlefield 4 and 1 tracks (skinned, posed as built around the wheels), antennas and stowage, and parts shown
+  through a seat's view filter (a helicopter's chin gun). Left out: interiors and cockpits behind the canopy,
+  damaged-state copies, shadow and water helpers, a rotor's blur disc, light beams, and unlocked kits and picked
+  loadouts (Battlefield 1's packages); composite parts no component places are no longer drawn at the vehicle's origin.
+- A rotor spins in the viewer (`spin`, `axis`, `diameter` beside its pivot).
+- A level of a Battlefield 4 or 1 mesh whose buffers are not in the install is skipped (the next level stands in).
 ## 0.7.0
 
 - The catalogue (`catalog`, `<game>/catalog.json`) lists the soldiers' weapons and gadgets beside the vehicles:
