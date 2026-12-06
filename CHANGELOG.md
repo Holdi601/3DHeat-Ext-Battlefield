@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.1
+
+- A lighter far level (`models`): the game's coarsest level after the coarse one with 600 to 8,000 triangles over
+  the whole vehicle; where the game has none, its smallest level above 8,000 (else the coarse one) simplified part by
+  part to about 8,000 triangles, never below 600, the turret, gun and rotor kept as parts. Simplification keeps
+  small separate pieces (struts, wires) whole and shares the cut among the larger ones. The full level (the
+  finest, whole) and the coarse level (the game's next) are unchanged.
+- `fast-simplification` is a dependency (it was used, not declared).
+
 ## 0.8.0
 
 - Vehicle models at the game's own detail (`models`): the full level is the vehicle's finest mesh level whole (about

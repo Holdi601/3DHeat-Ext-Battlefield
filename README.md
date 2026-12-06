@@ -168,8 +168,9 @@ vehicle at three levels of detail, split into the parts the viewer moves (hull,
 antennas, running gear, turret, gun, rotor), with `model-pack.json`. The levels
 are the game's own: the full level is the vehicle's finest mesh level whole
 (nothing simplified), the coarse level the game's next one, the far level the
-first one after that with at least 600 triangles; only a vehicle whose game
-files hold no such level gets one simplified from the level before. A part over
+game's coarsest one after that with 600 to 8,000 triangles; a vehicle whose game
+files hold no such level gets one simplified part by part to about 8,000
+triangles (never below 600). A part over
 65,000 vertices is split in pieces (`hull`, `hull.2`, ...). Glass, lamps,
 markings, Battlefield 4 and 1 tracks (posed as built around the wheels) and
 antennas are kept; left out are interiors and cockpits behind the canopy,

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "heat3d-ext-battlefield"
-version = "0.8.0"
+version = "0.8.1"
 description = "Battlefield 6, 4 and 1 levels (Frostbite) from your own install into 3DHeat levels: terrain, placed meshes, colour maps, walkable surfaces"
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -15,6 +15,7 @@ dependencies = [
     "Pillow>=10.0",
     "lz4>=4.3",
     "zstandard>=0.22",
+    "fast-simplification>=0.1.7",
 ]
 
 [project.optional-dependencies]

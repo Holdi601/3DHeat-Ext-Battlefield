@@ -13,8 +13,8 @@ optional child `dm` holds one node per hit region, `dm:<name>`, extras {part, gr
 the viewer's figure frame (x forward, y up, z right) about the unit's own origin.
 
 The levels are the game's own: full = the mesh's finest level of detail whole (never simplified), coarse = its next
-level, far = the first level after that with at least `FAR_MIN` triangles (`lod_chain`). Only a mesh without such a
-level gets one simplified from the level before.
+level, far = the coarsest level after that with `FAR_MIN` to `FAR_MAX` triangles (`lod_chain`). Only a mesh without
+such a level gets one simplified (`lods_of`).
 
 Catalogue: `catalog.json` (`{format: "3dheat-catalog", version: 1, game, gameBuild, source, items: [{id, kind,
 name, class, nation, key, model, numbers}]}`). `key` is the real-world name of the vehicle or weapon (like
@@ -36,13 +36,14 @@ import numpy as np
 PACK_FORMAT = "3dheat-model-pack"
 CATALOG_FORMAT = "3dheat-catalog"
 PARTS = ("hull", "aerial", "gear", "turret", "gun", "rotor")
-#: Triangles of a simplified level, by domain (coarse, far): only for a mesh the game gives no such level of.
-BUDGET = {"person": (2000, 500), "ground": (2600, 700), "air": (3000, 800), "heli": (3000, 800), "sea": (6000, 1500),
-          "item": (800, 200)}
+#: Triangles of a simplified coarse level, by domain: only for a mesh the game gives no lower level of.
+BUDGET = {"person": 2000, "ground": 2600, "air": 3000, "heli": 3000, "sea": 6000, "item": 800}
 #: The viewer packs a part's positions in 16 bits and its indices in u16: a part holds at most this many vertices.
 VERT_CAP = 65000
-#: The far level: the game's first level after the coarse one with at least this many triangles.
+#: The far level: the game's coarsest level after the coarse one with `FAR_MIN` to `FAR_MAX` triangles over the whole
+#: unit; without one, a level simplified part by part to about `FAR_MAX` (never below `FAR_MIN`).
 FAR_MIN = 600
+FAR_MAX = 8000
 #: Parts that do not move: one over `VERT_CAP` is split in chunks (`hull`, `hull.2`, ...), drawn alike by the viewer.
 STATIC = ("hull", "aerial", "gear")
 
@@ -84,14 +85,74 @@ def tris(parts: dict) -> int:
     return sum(len(f) for _, f in parts.values())
 
 
+#: A connected piece of at most this many triangles (a strut, a wire, a rung) is kept whole when a part is simplified:
+#: quadric simplification folds thin pieces away, and they are what a silhouette at a distance is made of.
+KEEP_PIECE = 24
+
+
+def pieces(f: np.ndarray, n: int) -> np.ndarray:
+    """The connected piece of each of `n` vertices (sharing a triangle), as labels 0..k-1."""
+    parent = np.arange(n)
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for a, b in np.unique(np.sort(np.concatenate([f[:, [0, 1]], f[:, [1, 2]]]), 1), axis=0).tolist():
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[max(ra, rb)] = min(ra, rb)
+    roots = np.array([find(x) for x in range(n)])
+    return np.unique(roots, return_inverse=True)[1]
+
+
+def _decimate(fs, v: np.ndarray, f: np.ndarray, want: int) -> tuple[np.ndarray, np.ndarray]:
+    """One part to about `want` triangles: small connected pieces (`KEEP_PIECE`) whole, the others simplified each by
+    the same share."""
+    v = np.asarray(v, np.float64)
+    f = np.asarray(f, np.int64).reshape(-1, 3)
+    lab = pieces(f, len(v))[f[:, 0]]
+    sizes = np.bincount(lab)
+    small = sizes[lab] <= KEEP_PIECE
+    big_total = int((~small).sum())
+    if not big_total:
+        return v, f
+    ratio = min(1.0, max(0.1, (want - int(small.sum())) / big_total))
+    out = [(v, f[small])]
+    for k in np.flatnonzero(sizes > KEEP_PIECE):
+        fk = f[lab == k]
+        used = np.unique(fk)
+        vk, fk = v[used], np.searchsorted(used, fk)
+        target = max(4, int(round(len(fk) * ratio)))
+        if target >= len(fk):
+            out.append((vk, fk))
+            continue
+        try:
+            v2, f2 = fs.simplify(vk, fk, target_reduction=1 - target / len(fk), agg=5)
+        except Exception:  # noqa: BLE001
+            v2, f2 = vk, fk
+        if not len(f2):
+            v2, f2 = vk, fk
+        lo, hi = vk.min(0), vk.max(0)
+        pad = 0.01 * float((hi - lo).max()) + 1e-3
+        bad = ~((v2 >= lo - pad) & (v2 <= hi + pad)).all(1)
+        if bad.any():
+            f2 = f2[~bad[f2].any(1)]
+        out.append((v2, f2))
+    return merge(out)
+
+
 def simplify(parts: dict, budget: int) -> dict:
-    """Quadric simplification of the parts to `budget` triangles in all; the gun and rotor keep more of theirs."""
+    """Quadric simplification of the parts to `budget` triangles in all, part by part (each keeps its name, so the
+    joints stay); the gun and rotor keep more of theirs, and small pieces stay whole (`_decimate`)."""
     total = tris(parts)
     if total <= budget:
         return parts
     try:
         import fast_simplification
-    except ImportError:  # an optional dependency: without it the parts stay whole
+    except ImportError:  # without the simplifier the parts stay whole
         return parts
 
     weight = {"gun": 3.0, "turret": 1.5, "rotor": 2.0}
@@ -105,40 +166,31 @@ def simplify(parts: dict, budget: int) -> dict:
         if len(f) <= want:
             out[name] = (v, f)
             continue
-        lo, hi = v.min(0), v.max(0)
-        pad = 0.01 * float((hi - lo).max()) + 1e-3
-        try:
-            v2, f2 = fast_simplification.simplify(np.asarray(v, np.float64), np.asarray(f, np.int64),
-                                                  target_reduction=1 - want / len(f), agg=5)
-        except Exception:  # noqa: BLE001
-            out[name] = (v, f)
-            continue
-        if not len(f2):
-            out[name] = (v, f)
-            continue
-        bad = ~((v2 >= lo - pad) & (v2 <= hi + pad)).all(1)
-        if bad.any():
-            f2 = f2[~bad[f2].any(1)]
-        out[name] = weld(v2, f2, 1e-5)
+        v2, f2 = _decimate(fast_simplification, v, f, want)
+        out[name] = weld(v2, f2, 1e-5) if len(f2) else (v, f)
     return out
 
 
 def lod_chain(counts: list[int]) -> list[int]:
     """The game's levels used as full, coarse and far, by their triangles: the finest (level 0), the next level with
-    fewer triangles, then the first level after that with at least `FAR_MIN` triangles (else the next one)."""
+    fewer triangles, then the coarsest level after that with `FAR_MIN` to `FAR_MAX` triangles. Without such a level
+    the chain has no far entry (`lods_of` simplifies one)."""
     if not counts:
         return []
     chain = [0]
     rest = [i for i in range(1, len(counts)) if 0 < counts[i] < counts[0]]
     if rest:
         chain.append(rest[0])
-        tail = rest[1:]
-        far = [i for i in tail if counts[i] >= FAR_MIN]
+        far = [i for i in rest[1:] if FAR_MIN <= counts[i] <= FAR_MAX]
         if far:
-            chain.append(far[0])
-        elif tail:
-            chain.append(tail[0])
+            chain.append(min(far, key=lambda i: (counts[i], -i)))
     return chain
+
+
+def far_target(triangles: int) -> int:
+    """The triangles a simplified far level aims at, from a source of `triangles`: about `FAR_MAX`, or half a smaller
+    source, never below `FAR_MIN`."""
+    return FAR_MAX if triangles > FAR_MAX else max(FAR_MIN, triangles // 2)
 
 
 def _chunks(v: np.ndarray, f: np.ndarray, cap: int) -> list[tuple[np.ndarray, np.ndarray]]:
@@ -195,18 +247,28 @@ def fit_parts(parts: dict, cap: int = VERT_CAP) -> tuple[dict, bool]:
 
 def lods_of(levels: list[tuple[int, dict]], domain: str) -> list[tuple[int, dict, bool]]:
     """The full, coarse and far levels as (the game's level, parts, simplified) from the game's own levels
-    [(level index, parts)]: `lod_chain`; a level the game has none for is simplified from the one before."""
+    [(level index, parts)] (`lod_chain`). A model with one level gets a coarse level simplified from it (`BUDGET`); a
+    far level the game has none for is simplified part by part (`far_target`) from its smallest level over
+    `FAR_MAX` after the coarse one, else from the coarse one."""
     levels = [(i, p) for i, p in levels if tris(p)]
     if not levels:
         return []
-    chain = lod_chain([tris(p) for _i, p in levels])
+    counts = [tris(p) for _i, p in levels]
+    chain = lod_chain(counts)
     out = [(levels[k][0], levels[k][1], False) for k in chain]
-    budgets = BUDGET.get(domain, BUDGET["ground"])
-    while len(out) < 3:
-        src, last, _s = out[-1]
-        want = min(budgets[len(out) - 1], max(12, tris(last) // 3))
-        lod = simplify(last, want)
+    if len(out) == 1:
+        src, last, _s = out[0]
+        lod = simplify(last, min(BUDGET.get(domain, BUDGET["ground"]), max(12, tris(last) // 3)))
         out.append((src, lod, tris(lod) < tris(last)))
+    if len(out) == 2:
+        after = [k for k in range(chain[1] + 1, len(levels)) if counts[k] > FAR_MAX] if len(chain) > 1 else []
+        if after:
+            k = min(after, key=lambda k: counts[k])
+            src, base = levels[k]
+        else:
+            src, base = out[1][0], out[1][1]
+        lod = simplify(base, far_target(tris(base)))
+        out.append((src, lod, tris(lod) < tris(base)))
     return out
 
 

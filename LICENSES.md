@@ -10,6 +10,7 @@ under which licence; each package's own source is what counts, not this file.
 | Pillow | MIT-CMU (HPND) | a dependency: block-compressed textures, the baked ground colour |
 | lz4 | BSD-3-Clause | a dependency: LZ4 blocks in the game's payloads |
 | zstandard | BSD-3-Clause | a dependency: zstd blocks in the game's payloads |
+| fast-simplification (pyvista) | MIT | a dependency: the far level of a vehicle model whose game files have no light one, simplified part by part |
 | pytest | MIT | development only: the tests |
 | Oodle (`oo2core_*.dll`, RAD Game Tools, now Epic) | proprietary | **never bundled**: some of the game's data is Oodle-compressed, and there is no redistributable build. GameFiles' `oodle.py` loads a library already on the machine - the one the game ships, or the copy `HEAT3D_OODLE` points at; none of it is in this repository |
 

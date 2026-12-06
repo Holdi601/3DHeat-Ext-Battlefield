@@ -1,14 +1,16 @@
-"""The model pack's levels of detail: the game's own levels (finest whole), the far-level rule, parts split for the
+"""The model pack's levels of detail: the game's own levels (finest whole), the far-level rule (the game's coarsest level of 600-8,000 triangles, else one simplified), parts split for the
 viewer's 16-bit packing, and the Battlefield 4/1 vehicle tree's tracks and unplaced parts. Synthetic data only."""
 
 import json
 import struct
 
 import numpy as np
+import pytest
 
 from heat3d_ext_battlefield import legacygear as lg
 from heat3d_ext_battlefield.legacyebx import Import, Instance, Ref
-from heat3d_ext_battlefield.modelpack import FAR_MIN, VERT_CAP, Pack, fit_parts, lod_chain, lods_of, tris
+from heat3d_ext_battlefield.modelpack import (FAR_MAX, merge, FAR_MIN, VERT_CAP, Pack, far_target, fit_parts, lod_chain, lods_of,
+                                             tris)
 
 
 def grid(n: int, x0: float = 0.0) -> tuple[np.ndarray, np.ndarray]:
@@ -20,16 +22,56 @@ def grid(n: int, x0: float = 0.0) -> tuple[np.ndarray, np.ndarray]:
     return v, np.concatenate([np.stack([a, b, c], 1), np.stack([b, d, c], 1)])
 
 
-def test_lod_chain_takes_the_games_levels_and_a_far_level_of_at_least_600():
-    # finest, the next with fewer triangles, then the first after it with >= FAR_MIN.
-    assert lod_chain([24000, 13000, 7600, 3000, 760]) == [0, 1, 2]
+def test_lod_chain_takes_the_games_levels_and_the_coarsest_far_level_of_600_to_8000():
+    # finest, the next with fewer triangles, then the coarsest after it with FAR_MIN..FAR_MAX triangles.
+    assert lod_chain([24000, 13000, 8300, 4000, 2000]) == [0, 1, 4]
     assert lod_chain([5000, 2000, 500, 700, 300]) == [0, 1, 3]
-    # No level after the coarse one reaches FAR_MIN: the next one.
-    assert lod_chain([5000, 2000, 500, 200]) == [0, 1, 2]
+    assert lod_chain([24000, 13000, 7600, 3000, 760]) == [0, 1, 4]
+    # No level after the coarse one within FAR_MIN..FAR_MAX: no far entry (one is simplified).
+    assert lod_chain([5000, 2000, 500, 200]) == [0, 1]
+    assert lod_chain([46000, 29000, 21000, 17000, 13000]) == [0, 1]
     # A level no smaller than the finest is not a coarser level.
     assert lod_chain([1000, 1000, 400]) == [0, 2]
     assert lod_chain([800]) == [0]
-    assert FAR_MIN == 600
+    assert (FAR_MIN, FAR_MAX) == (600, 8000)
+
+
+def test_far_target_aims_at_8000_and_never_below_600():
+    assert far_target(21000) == FAR_MAX
+    assert far_target(5000) == 2500
+    assert far_target(900) == FAR_MIN
+
+
+def test_a_far_level_the_game_lacks_is_simplified_per_part_to_about_8000_keeping_the_joints():
+    pytest.importorskip("fast_simplification")
+    gun = grid(30, 3.0)
+    levels = [(0, {"hull": grid(160), "gun": gun}), (1, {"hull": grid(140), "gun": gun}),
+              (2, {"hull": grid(110), "gun": gun}), (3, {"hull": grid(80), "gun": gun})]
+    out = lods_of(levels, "ground")
+    assert [(src, simplified) for src, _p, simplified in out[:2]] == [(0, False), (1, False)]
+    src, far, simplified = out[2]
+    # From the smallest level over FAR_MAX after the coarse one (level 3: 12,482 + 1,682 triangles).
+    assert src == 3 and simplified
+    assert set(far) == {"hull", "gun"}
+    assert FAR_MIN <= tris(far) <= FAR_MAX * 1.1
+
+
+def test_simplifying_keeps_small_pieces_whole():
+    pytest.importorskip("fast_simplification")
+    from heat3d_ext_battlefield.modelpack import KEEP_PIECE, pieces, simplify
+
+    big = grid(100)
+    # Twenty struts of two triangles each, apart from the big piece and each other.
+    struts = [(np.array([[0, 1, 0], [0.05, 1, 0], [0, 2, 0], [0.05, 2, 0]], float) + [k, 0, 0], np.array([[0, 1, 2], [1, 3, 2]]))
+              for k in range(20)]
+    v, f = merge([big] + struts)
+    assert len(np.unique(pieces(f, len(v)))) == 21
+    out = simplify({"hull": (v, f)}, 4000)["hull"]
+    assert tris({"hull": out}) <= 4400
+    # Every strut is still there: 21 pieces, the struts' 40 triangles among them.
+    lab = pieces(out[1], len(out[0]))
+    sizes = np.bincount(lab[out[1][:, 0]])
+    assert len(sizes) == 21 and sorted(sizes)[:20] == [2] * 20 and KEEP_PIECE >= 2
 
 
 def test_the_finest_level_is_kept_whole_and_lower_levels_are_the_games():
