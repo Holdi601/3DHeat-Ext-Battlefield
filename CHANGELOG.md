@@ -16,6 +16,8 @@
   Battlefield 1 the ground carries the game's colour map as one texture; its coarse pages are stretched smoothly
   rather than repeated texel by texel.
 - Battlefield 6 levels: a glow map (`_e`) is never taken for a surface's colour (a bus drew black).
+- The app extracts Battlefield 4 and 1 levels with their colour maps; levels and vehicles of those two games written
+  before 0.9.0 show as outdated (Battlefield 6 levels do not).
 - A mesh section's material index is read in Battlefield 4 and 1 meshes.
 
 ## 0.8.1

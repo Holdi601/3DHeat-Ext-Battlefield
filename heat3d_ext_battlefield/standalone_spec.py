@@ -129,8 +129,9 @@ def _extract(game: Path, m: MapSource, out: Path, log) -> list[Path]:
     had_level = bool(_outputs(out, m))
     modern = _generation(game) == "modern"
     target = out / f"{m.id}.glb" if modern else out
-    # Battlefield 6: with its colour maps, the terrain decals baked into the ground, and the walkable surfaces.
-    extra = ["--textures", "--ground-texture", "--navmesh"] if modern else []
+    # Battlefield 6: with its colour maps, the terrain decals baked into the ground, and the walkable surfaces;
+    # Battlefield 4 and 1: with their colour maps (and Battlefield 1's ground colour map as a texture).
+    extra = ["--textures", "--ground-texture", "--navmesh"] if modern else ["--textures"]
     code = cli.main(["level", m.id, "--game", str(game), "-o", str(target), *extra])
     if code != 0:
         raise RuntimeError(f"heat3d-battlefield-maps level exited {code}")
@@ -270,7 +271,9 @@ SPEC = Spec(
     default_tool="heat3d-battlefield-maps",
     description="Battlefield 6, 4 and 1 levels as 3D levels for the 3DHeat viewer",
     module="heat3d_ext_battlefield.standalone_spec",
-    games=[_game("bf6", _maps_modern, "0.3.0"), _game("bf4", _maps_legacy, "0.3.0"), _game("bf1", _maps_legacy, "0.3.0")],
+    # Battlefield 4 and 1: 0.9.0, their levels and vehicles textured. Battlefield 6 stays at 0.3.0 so its levels (textured
+    # since then) are not all redone; its vehicle pack is rewritten by `models`, whose units record the tool's version.
+    games=[_game("bf6", _maps_modern, "0.3.0"), _game("bf4", _maps_legacy, "0.9.0"), _game("bf1", _maps_legacy, "0.9.0")],
     checks=_checks,
     min_free_gb=5.0,
     notice="Not affiliated with or endorsed by Electronic Arts or DICE.",
