@@ -272,7 +272,8 @@ SPEC = Spec(
     description="Battlefield 6, 4 and 1 levels as 3D levels for the 3DHeat viewer",
     module="heat3d_ext_battlefield.standalone_spec",
     # Battlefield 4 and 1: 0.9.0, their levels and vehicles textured. Battlefield 6 stays at 0.3.0 so its levels (textured
-    # since then) are not all redone; its vehicle pack is rewritten by `models`, whose units record the tool's version.
+    # since then) are not all redone; the vehicle packs are rewritten by `models`, whose units record the tool's version
+    # (0.10.0 changed the vehicles only: camouflage, normal and roughness maps, variants).
     games=[_game("bf6", _maps_modern, "0.3.0"), _game("bf4", _maps_legacy, "0.9.0"), _game("bf1", _maps_legacy, "0.9.0")],
     checks=_checks,
     min_free_gb=5.0,

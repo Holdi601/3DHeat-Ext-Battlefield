@@ -150,6 +150,25 @@ class Vehicles:
             raise UnsupportedFrostbite("no vehicle superbundle (MpVehicles) in this install")
         for tocs in names.values():
             self._open(tocs)
+        # Battlefield 4 keeps the camouflage patterns its vehicles' materials name in the weapons' table: only those
+        # are taken from it.
+        shared: dict[str, list[Path]] = {}
+        for layer in install.layers:
+            for toc in sorted(layer.glob("Win32/*.toc")):
+                if CAMO_TABLES.search(toc.stem) and toc.with_suffix(".sb").is_file():
+                    shared.setdefault(toc.stem.lower(), []).append(toc)
+        for tocs in shared.values():
+            extra = LegacyLevel("camo", Path("."))
+            try:
+                self._open(tocs, extra)
+            except (UnsupportedFrostbite, ValueError, OSError, KeyError):
+                continue
+            for table, mine in ((extra.ebx, self.sb.ebx), (extra.res, self.sb.res)):
+                for key, entry in table.items():
+                    if key.startswith(CAMO_PREFIX):
+                        mine.setdefault(key, entry)
+            for key, entry in extra.chunks.items():
+                self.sb.chunks.setdefault(key, entry)
         for layer in install.layers:
             for toc in sorted(layer.glob("Win32/**/*.toc")):
                 try:
@@ -169,11 +188,12 @@ class Vehicles:
         self._parts: dict[str, object] = {}
         self._names: dict[bytes, str] | None = None
 
-    def _open(self, tocs: list[Path]) -> None:
+    def _open(self, tocs: list[Path], into: LegacyLevel | None = None) -> None:
+        into = self.sb if into is None else into
         toc = tocs[0]
         tree = read_toc(toc)
         if not tree.get("cas", False):
-            self.install._add_flat(self.sb, tocs, tree)
+            self.install._add_flat(into, tocs, tree)
             return
         sb = toc.with_suffix(".sb").read_bytes()
         base = None
@@ -187,7 +207,7 @@ class Vehicles:
                 src = base
             else:
                 src = sb
-            self.install._add_bundle(self.sb, read_tree(src, int(bundle["offset"]), toc.name), str(bundle.get("id", "")))
+            self.install._add_bundle(into, read_tree(src, int(bundle["offset"]), toc.name), str(bundle.get("id", "")))
 
     def partition(self, name: str):
         key = name.lower()
@@ -239,7 +259,8 @@ class Vehicles:
         return len(read_meshset(self.install.payload(e), self.install.generation, mesh_ebx).lods)
 
     def mesh_geometry(self, mesh_ebx: str, lod_index: int = 0):
-        """(sections' (positions, faces, part index per vertex), kind) of a mesh asset's MeshSet res."""
+        """Each drawn section of a mesh asset's MeshSet res: (positions, faces, part index per vertex, material name,
+        (first, second texture coordinates), the material's index, paint index per vertex or None)."""
         from .frostbitemesh import decode_sections
         from .legacymesh import inline_buffers, read_meshset
 
@@ -259,18 +280,20 @@ class Vehicles:
         out = []
         for g in decode_sections(lod, buf, mesh_ebx):
             s = lod.sections[g.index]
-            part = None
+            part = paint = None
             for usage, _fmt, off, stream in s.elements:
-                if usage == 2:  # blend indices: the composite part
+                if usage in (2, PAINT_INDEX):
                     at = s.vertex_offset + s.vertex_count * sum(s.streams[:stream])
                     stride = s.streams[stream]
                     raw = np.frombuffer(buf, np.uint8, s.vertex_count * stride, at).reshape(-1, stride)
-                    part = raw[:, off].astype(np.int64)
-                    break
+                    if usage == 2:  # blend indices: the composite part
+                        part = raw[:, off].astype(np.int64)
+                    else:
+                        paint = raw[:, off].astype(np.int64)
             uv = np.asarray(g.uvs, np.float32) if g.uvs is not None else np.zeros((len(g.positions), 2), np.float32)
             uv2 = np.asarray(g.uvs2, np.float32) if g.uvs2 is not None else None
             out.append((np.asarray(g.positions, np.float64), np.asarray(g.faces, np.int64).reshape(-1, 3), part, s.material,
-                        (uv, uv2), s.material_index))
+                        (uv, uv2), s.material_index, paint))
         return out
 
 
@@ -375,10 +398,13 @@ def _geometry(vs: Vehicles, meshes: list[_Node], root: _Node, part_node: dict, l
         if secs is None:
             continue
         for pos, faces, pidx, material, *more in secs:
-            uv, mindex = more if len(more) == 2 else ((np.zeros((len(pos), 2), np.float32), None), -1)
+            uv, mindex, paint = (list(more) + [None])[:3] if len(more) >= 2 else (
+                (np.zeros((len(pos), 2), np.float32), None), -1, None)
             if not raw and SKIP_MATERIAL.search(material or ""):
                 continue
-            look = np.full(len(faces), looks.of_section(mn.mesh, mindex, material or ""), np.int64) if looks else None
+            # The finest level's surfaces are what a baked map is laid out from (its texture coordinates, its paint).
+            geo = {"faces": faces, "uv": uv[0], "uv2": uv[1], "paint": paint} if lod == 0 and looks else None
+            look = np.full(len(faces), looks.of_section(mn.mesh, mindex, material or "", geo), np.int64) if looks else None
             uv = (uv[1] if uv[1] is not None and looks.second_uv(mn.mesh, mindex) else uv[0]) if looks else None
             if pidx is not None and not mn.skinned and mn is root:
                 # Composite: each vertex in its part's frame. A part no component places (an unlock's or a weapon's
@@ -701,21 +727,77 @@ def fingerprint(vs: Vehicles, name: str) -> str:
     return hashlib.sha1(repr((name, e.sha1 if e else None)).encode()).hexdigest()[:16]
 
 
-#: Camouflage colour parameters, background first; the weights each gets where the pattern is not read.
+#: The vertex element holding a section's paint index (Battlefield 1's `Index` shader: which of its colours a
+#: surface is painted in), its first byte.
+PAINT_INDEX = 0x33
+#: The tables, besides the vehicles' own, the camouflage patterns are taken from (Battlefield 4 keeps them with the
+#: weapons), and the names taken.
+CAMO_TABLES = re.compile(r"^weaponsandattachments$", re.I)
+CAMO_PREFIX = "gameplay/camo/"
+
+#: Camouflage colour parameters, background first (Battlefield 1 names the background `Color`).
 CAMO = ("camobackground", "camocolor1", "camocolor2", "camocolor3")
-CAMO_WEIGHTS = (0.4, 0.2, 0.2, 0.2)
-#: The texture parameters that hold a paint mask (its third channel: where the paint goes), and the camouflage pattern.
-MASK_PARAMS = ("masks", "specular")
+#: The texture parameters of a camouflage pattern; its red, green and blue cover the first, second and third
+#: camouflage colour, black the background.
 PATTERN_PARAMS = ("camopatterntexture", "camo")
+#: An object variation the game applies by itself where a map's climate calls for it (Battlefield 1's
+#: `..._variation_desert`, given by an unlock no player owns): its last word -> the variant's `env`.
+ENV_WORDS = {"desert": "desert", "winter": "winter", "snow": "winter", "arctic": "winter", "jungle": "jungle"}
+#: Battlefield 4's faction words in a blueprint bundle's name (`vehicle_<kind>_<class>_<side>_<name>`) and in the
+#: name of a faction's own copy of a vehicle (`..._ru`, `..._ch`) -> the faction id written.
+FACTIONS = {"us": "US", "ru": "RU", "ch": "CN", "cn": "CN"}
+FACTION_SUFFIX = re.compile(r"_(us|ru|ch|cn)(?=_mesh$|$)", re.I)
+
+
+def _rgb(v) -> np.ndarray | None:
+    return np.clip(np.asarray(v[:3], np.float32), 0, 4) if v is not None and len(v) >= 3 and np.isfinite(v[:3]).all() else None
+
+
+def faction_of(vs: Vehicles, blueprint: str) -> str | None:
+    """A Battlefield 4 blueprint's faction, by its bundle's name."""
+    words = re.split(r"[_/]", vs.bundle_of(blueprint).lower())
+    return next((FACTIONS[w] for w in words if w in FACTIONS), None)
+
+
+def faction_siblings(vs: Vehicles, blueprints: list[str]) -> dict[str, list[tuple[str, str]]]:
+    """Battlefield 4's copies of one vehicle for another faction (the Z-11W of Russia and China, the DV-15 of China
+    and Russia: `..._ch`, `..._ru`), each blueprint -> [(faction, the other blueprint)]. The copies share the model
+    and differ in their paint; each is a unit of its own and gets the others' paint as a variant."""
+    groups: dict[str, list[str]] = {}
+    for bp in blueprints:
+        groups.setdefault(FACTION_SUFFIX.sub("", bp.lower().rsplit("/", 1)[-1]), []).append(bp)
+    out: dict[str, list[tuple[str, str]]] = {}
+    for members in groups.values():
+        sides = [(faction_of(vs, bp), bp) for bp in members]
+        if len({f for f, _ in sides if f}) < 2:
+            continue
+        for f, bp in sides:
+            out[bp] = [(g, other) for g, other in sides if other != bp and g and g != f]
+    return out
 
 
 class VehicleLooks:
     """The materials of Battlefield 4 and 1 vehicles (see `looks`): a section's material is its mesh asset's
     material at the section's index (`legacytexture.LegacyMaterials`), its colour map the one the bundle's variation
-    database or the shader names. The vehicles' grey colour maps take their paint in the shader: the paint mask's
-    third channel says where, the base colour and the camouflage colours what - mixed in the shares the camouflage
-    pattern covers (by its channels; the share each colour gets where the pattern is not in the install is
-    `CAMO_WEIGHTS`). The pattern itself is not laid on: the paint is its average."""
+    database or the shader names, painted the way the vehicle shaders do it:
+
+    - the paint goes where the paint mask says (Battlefield 4: the specular map's blue; Battlefield 1: the
+      normal/metal map's alpha, else the masks map's blue), the colour map's grey light and dark kept;
+    - a camouflage: the pattern's red, green and blue cover the first, second and third camouflage colour, black
+      the background (`CamoBackground`, Battlefield 1 `Color`), tiled `CamoTiling` times. Battlefield 4 lays the
+      pattern over the first texture coordinates and the colour map over the second, so the pattern is baked
+      through the model's own triangles into the colour map's space (`uvbake`); Battlefield 1 lays both over the
+      first (unless `UseUV2ForCamo`);
+    - Battlefield 1's `Index` shader (aircraft): each vertex names one of five paints (`Index0`..`Index4`, a byte of
+      its own in the vertex), each a colour or one of two camouflages (`Index<n>Camo` 1 or 2: `Camo1...`,
+      `Camo2...`); the index is baked into the colour map's space.
+
+    Normal maps: Battlefield 4's `Normal` (x, y, z), Battlefield 1's `NAM_Texture` (x, y; blue metal, alpha the
+    paint mask). Roughness: Battlefield 4 one minus the specular map's green (gloss), Battlefield 1 one minus the
+    colour map's alpha (smoothness).
+
+    Variants (`variants`): Battlefield 1's climate variations the game applies itself (the desert look of aircraft
+    on desert maps), Battlefield 4's faction copies of a vehicle (`faction_siblings`)."""
 
     def __init__(self, vs: Vehicles, largest: int = 1024):
         from .legacytexture import LegacyMaterials
@@ -729,20 +811,28 @@ class VehicleLooks:
         for name in vs.sb.ebx:
             if name.endswith("/meshvariationdb_win32"):
                 self.dbs.setdefault(name.rsplit("/", 2)[-2], name)
-        self._materials: dict[str, list] = {}
+        self._materials: dict = {}
         self.unit = None
 
-    def for_unit(self, blueprint: str):
+    def for_unit(self, blueprint: str, siblings: list[tuple[str, str]] = ()):
+        """Reset for one vehicle; `siblings` its faction copies (`faction_siblings`)."""
         from .looks import Looks
 
         db = self.dbs.get(self.vs.bundle_of(blueprint).lower())
         if db:
             self.mats.read_variation_db(db)
         self.unit = Looks()
+        self.blueprint = blueprint
+        self.siblings = list(siblings)
+        self._recipes: list = []  # per item: the recipe it was made from (None: glass, flat)
+        self._geo: dict = {}  # (mesh, section index) -> [geometry of the finest level]
+        self._sections: dict = {}  # (mesh, section index) -> (item, name)
+        self._done = False
         return self
 
     @property
     def items(self) -> list[dict]:
+        self._finish()
         return self.unit.items
 
     def image(self, name: str, alpha: bool = False, largest: int | None = None):
@@ -759,79 +849,386 @@ class VehicleLooks:
                     self.unit.counts["failed"] += 1
         return self.images[key]
 
-    def paint(self, mat, siblings: list = ()) -> tuple[np.ndarray | None, tuple | None]:
-        """(mask, linear paint colour) of a material, or (None, None) where its shader gives no paint. A camouflaged
-        material that sets no colours of its own (the shader's defaults, which are not in the bundles) takes those of
-        a sibling in the same mesh that does."""
-        v = mat.vectors
-        if "camo" in mat.textures and not any(k in v for k in CAMO):
-            v = next((m.vectors for m in siblings if any(k in m.vectors for k in CAMO)), v)
-        colours = [v.get(k) for k in CAMO]
-        base = v.get("color")
-        if base is not None and colours[0] is None:
-            colours[0] = base
-        have = [(k, c) for k, c in enumerate(colours) if c is not None and len(c) >= 3 and np.isfinite(c[:3]).all()]
-        if not have:
-            return None, None
-        weights = np.array(CAMO_WEIGHTS, np.float64)
-        pattern = next((mat.textures[p] for p in PATTERN_PARAMS if mat.textures.get(p)), None)
-        cover = self.image(pattern, largest=128) if pattern else None
-        if cover is not None:
-            c = cover[..., :3].reshape(-1, 3).astype(np.float64) / 255.0
-            share = (c > 0.5).mean(0)
-            weights = np.array([max(0.0, 1.0 - share.sum()), *share])
-        cols = np.array([np.clip(c[:3], 0, 1) for _k, c in have], np.float64)
-        w = np.array([weights[k] for k, _c in have], np.float64)
-        if w.sum() <= 0:
-            w = np.ones(len(have))
-        paint = tuple(float(x) for x in (cols * w[:, None]).sum(0) / w.sum())
-        mask_name = next((mat.textures[p] for p in MASK_PARAMS if mat.textures.get(p)), None)
-        mask = self.image(mask_name) if mask_name else None
-        return mask, paint
+    def materials(self, mesh: str, variation: int = 0, source=None) -> list:
+        source = source or self.mats
+        key = (id(source), mesh, variation)
+        if key not in self._materials:
+            self._materials[key] = source.materials(mesh, variation)
+        return self._materials[key]
 
     def second_uv(self, mesh: str, index: int) -> bool:
         """Whether a section's colour map is laid on by its second texture coordinates: Battlefield 4's camouflaged
         materials tile the camouflage over the first set and lay the colour map on with the second."""
-        mats = self._materials.get(mesh) or []
+        mats = self.materials(mesh)
         return self.gen == "bf4" and 0 <= index < len(mats) and "camo" in mats[index].textures
 
-    def of_section(self, mesh: str, index: int, name: str) -> int:
+    # -- what a section is painted with ------------------------------------------------------------------------
+
+    def _recipe(self, mat, mats: list, name: str, mesh: str, index: int) -> dict:
+        """How a material is drawn, as hashable parts (`key`): kind, colour map, paint model, maps."""
         from . import looks
 
-        if mesh not in self._materials:
-            self._materials[mesh] = self.mats.materials(mesh)
-        mats = self._materials[mesh]
-        mat = mats[index] if 0 <= index < len(mats) else None
-        kind = looks.kind_of(name, mat.shader if mat else "", (mat.texture or "") if mat else "")
+        kind = looks.kind_of(name, mat.shader, mat.texture or "")
+        r = {"kind": kind, "name": name, "texture": mat.texture, "shader": mat.shader, "paint": None}
         if kind == "glass":
-            tint = mat.vectors.get("colortint") if mat else None
-            colour = tuple(float(x) for x in np.clip(np.asarray(tint[:3]) ** (1 / 2.2), 0, 1)) if tint is not None else None
-            return self.unit.index(("glass", colour), lambda: looks.glass(name, colour))
-        image = self.image(mat.texture, alpha=True) if mat is not None and mat.texture else None
+            tint = mat.vectors.get("colortint")
+            r["glass"] = tuple(float(x) for x in np.clip(np.asarray(tint[:3]) ** (1 / 2.2), 0, 1)) if tint is not None else None
+            r["key"] = ("glass", r["glass"])
+            return r
+        t, v = mat.textures, mat.vectors
+        if kind in ("paint", "decal"):
+            r["paint"] = self._paint(mat, mats)
+        if self.gen == "bf4":
+            r["mask"] = (t.get("specular"), 2)
+            normal = t.get("normal")
+            r["normal"] = (normal, False) if normal and "normalflat" not in normal else None
+            r["rough"] = (t.get("specular"), 1, "gloss")
+            r["metal"] = None
+            r["second"] = "camo" in t
+        else:
+            nam = t.get("nam_texture") or t.get("normal") or t.get("nam")
+            r["mask"] = (nam, 3) if nam and mat.bools.get("usepaintmask", True) else (t.get("masks"), 2)
+            r["normal"] = (nam, True) if nam else None
+            r["rough"] = (mat.texture, 3, "smooth")
+            r["metal"] = (nam, 2) if nam else None
+            r["second"] = False
+        r["key"] = (kind, mat.texture, repr(r["paint"]), r["mask"], r["normal"], r["rough"], r["metal"], r["second"],
+                    name.lower() if kind == "light" else "")
+        return r
+
+    def _paint(self, mat, mats: list):
+        """A material's paint model, or None: ("plain", colour) | ("camo", background, colours, pattern, tiling,
+        uv set) | ("index", [(colour, camo set) per index], {set: (pattern, colours, tiling)}, uv set)."""
+        v, t = mat.vectors, mat.textures
+        uv2 = bool(mat.bools.get("useuv2forcamo", False))
+        if any(f"index{i}" in v for i in range(5)):
+            sets = {}
+            for n in (1, 2):
+                pat = t.get(f"camo{n}patterntexture")
+                cols = tuple(tuple(_rgb(v.get(f"camo{n}color{c}")).tolist()) if _rgb(v.get(f"camo{n}color{c}")) is not None
+                             else None for c in (1, 2, 3))
+                tile = v.get(f"camo{n}tiling")
+                sets[n] = (pat, cols, float(tile[0]) if tile is not None else 1.0)
+            entries = []
+            for i in range(5):
+                c = _rgb(v.get(f"index{i}"))
+                flag = v.get(f"index{i}camo")
+                entries.append((tuple(c.tolist()) if c is not None else None, int(round(float(flag[0]))) if flag is not None else 0))
+            return ("index", tuple(entries), tuple(sorted(sets.items())), uv2)
+        if "camo" in t and not any(k in v for k in CAMO):
+            v = next((m.vectors for m in mats if any(k in m.vectors for k in CAMO)), v)
+        bg = _rgb(v.get("camobackground"))
+        if bg is None:
+            bg = _rgb(v.get("color"))
+        cols = [_rgb(v.get(k)) for k in CAMO[1:]]
+        if bg is None and all(c is None for c in cols):
+            return None
+        pattern = next((t[p] for p in PATTERN_PARAMS if t.get(p)), None)
+        tile = v.get("camotiling")
+        tiling = (float(tile[0]), float(tile[1]) if len(tile) > 1 and tile[1] else float(tile[0])) if tile is not None else (1.0, 1.0)
+        if pattern is None or all(c is None for c in cols):
+            return ("plain", tuple((bg if bg is not None else next(c for c in cols if c is not None)).tolist()))
+        bg = bg if bg is not None else next(c for c in cols if c is not None)
+        return ("camo", tuple(bg.tolist()), tuple(tuple(c.tolist()) if c is not None else None for c in cols), pattern,
+                tiling, uv2 or self.gen == "bf4")
+
+    def of_section(self, mesh: str, index: int, name: str, geo: dict | None = None) -> int:
+        from . import looks
+
+        mats = self.materials(mesh)
+        mat = mats[index] if 0 <= index < len(mats) else None
+        if geo is not None:
+            self._geo.setdefault((mesh, index), []).append(geo)
+        if mat is None:
+            kind = looks.kind_of(name)
+            at = self.unit.index(("flat", kind, name.lower() if kind == "light" else ""), lambda: looks.flat(name, kind))
+            self._sections.setdefault((mesh, index), (at, name))
+            return at
+        r = self._recipe(mat, mats, name, mesh, index)
+        at = self.unit.index(r["key"], lambda: {"_recipe": r})
+        self._sections.setdefault((mesh, index), (at, name))
+        return at
+
+    # -- making them -----------------------------------------------------------------------------------------
+
+    def _finish(self) -> None:
+        if self._done:
+            return
+        self._done = True
+        for at, m in enumerate(self.unit.items):
+            if "_recipe" in m:
+                r = m.pop("_recipe")
+                m.update(self._make(r, self._geos_at(at)))
+                if m.get("image") is not None:
+                    self.unit.counts["textured"] += 1
+                    self.unit.counts["flat"] -= 1
+
+    def _geos_at(self, at: int) -> list:
+        """The finest level's geometry of every section drawn in material `at`."""
+        return [g for sec, (a, _n) in self._sections.items() if a == at for g in self._geo.get(sec, [])]
+
+    def _key_at(self, at: int):
+        return next((key for key, k in self.unit._at.items() if k == at), None)
+
+    def _make(self, r: dict, geos: list) -> dict:
+        from . import looks
+        from .legacytexture import cutout
+
+        kind, name = r["kind"], r["name"]
+        if kind == "glass":
+            return looks.glass(name, r["glass"])
+        image = self.image(r["texture"], alpha=True) if r["texture"] else None
         if image is not None and kind == "light" and np.mean(image[..., :3]) < looks.DARK:
             image = None
         if image is None:
-            return self.unit.index(("flat", kind, name.lower() if kind == "light" else ""), lambda: looks.flat(name, kind))
-        mask, paint = self.paint(mat, mats) if kind in ("paint", "decal") else (None, None)
+            return looks.flat(name, kind)
+        im = image
+        if r["paint"] is not None:
+            paint = self._paint_field(r["paint"], im.shape[:2], geos, r["second"])
+            mask = self._channel(r["mask"], im.shape[:2])
+            im = looks.painted(im, mask, paint)
+        cut = cutout(r["texture"], r["shader"], im)
+        smooth = None if cut else self._channel(r["rough"], im.shape[:2]) if r["rough"] and r["rough"][0] else None
+        if not cut:
+            im = np.ascontiguousarray(im[..., :3])
+        key = f"{r['texture']} {hashlib.sha1(repr(r['key']).encode()).hexdigest()[:8]}"
+        m = looks.textured(r["texture"].rsplit("/", 1)[-1], im, kind, cut, key=key)
+        normal = None
+        if r["normal"]:
+            src = self.image(r["normal"][0], alpha=True, largest=looks.DETAIL_SIDE)
+            if src is not None:
+                normal = looks.normal_map(src, two_channel=r["normal"][1])
+                if r["second"]:
+                    # Laid on by the other coordinates than the colour map: baked over into its space, or left out.
+                    side = min(looks.DETAIL_SIDE, max(im.shape[:2]))
+                    normal = _cross_normal(normal, geos, (side, side))
+        mr = None
+        if smooth is not None:
+            metal = self._channel(r["metal"], smooth.shape) if r["metal"] else None
+            mr = looks.mr_map(1.0 - smooth, metal)
+        else:
+            m.update(roughness=0.7, metallic=0.0)
+        return looks.with_maps(m, normal, mr, key=key)
 
-        def make():
-            from .legacytexture import cutout
+    def _channel(self, spec, shape) -> np.ndarray | None:
+        """One channel (0-1) of a texture, `spec` = (name, channel), at `shape`."""
+        if not spec or not spec[0]:
+            return None
+        src = self.image(spec[0], alpha=True)
+        if src is None:
+            return None
+        ch = src[..., spec[1]]
+        if ch.shape != tuple(shape):
+            from PIL import Image
 
-            im = image
-            if paint is not None:
-                m = None
-                if mask is not None:
-                    from PIL import Image
+            ch = np.asarray(Image.fromarray(ch).resize((shape[1], shape[0]), Image.BILINEAR))
+        return ch.astype(np.float32) / 255.0
 
-                    mk = mask[..., 2]
-                    if mk.shape != im.shape[:2]:
-                        mk = np.asarray(Image.fromarray(mk).resize((im.shape[1], im.shape[0]), Image.BILINEAR))
-                    m = mk.astype(np.float32) / 255.0
-                im = looks.painted(im, m, paint)
-            cut = cutout(mat.texture, mat.shader, im)
-            if not cut:
-                im = np.ascontiguousarray(im[..., :3])
-            return looks.textured(mat.texture.rsplit("/", 1)[-1], im, kind, cut,
-                                  key=f"{mat.texture} {paint}" if paint else mat.texture)
+    def _pattern(self, name: str | None):
+        return self.image(name, largest=512) if name else None
 
-        return self.unit.index((mat.texture, paint), make)
+    def _paint_field(self, model, shape, geos: list, second: bool):
+        """The paint (linear RGB) per texel of a colour map of `shape`: one colour, or (h, w, 3)."""
+        from . import uvbake
+
+        h, w = shape
+        if model[0] == "plain":
+            return np.asarray(model[1], np.float32)
+
+        def texel_uv():
+            ys, xs = np.mgrid[0:h, 0:w]
+            return np.stack([(xs + 0.5) / w, (ys + 0.5) / h], -1).astype(np.float32)
+
+        def baked(values_of):
+            """Per-vertex values (each geometry -> (N, k)) laid into the colour map's space; None without geometry."""
+            tris, vals = [], []
+            for g in geos:
+                own = g["uv2"] if second else g["uv"]
+                if own is None:
+                    continue
+                val = values_of(g)
+                if val is None:
+                    continue
+                f = np.asarray(g["faces"], np.int64).reshape(-1, 3)
+                tris.append(np.asarray(own, np.float32)[f])
+                vals.append(np.asarray(val, np.float32)[f])
+            if not tris:
+                return None, None
+            tid, bary = uvbake.raster(np.concatenate(tris), w, h)
+            return uvbake.interpolate(tid, bary, np.concatenate(vals)), tid >= 0
+
+        if model[0] == "camo":
+            _kind, bg, cols, pattern, tiling, other_uv = model
+            pat = self._pattern(pattern)
+            if pat is None:
+                return np.asarray(bg, np.float32)
+            if other_uv:
+                # The pattern lies over the other set of coordinates: read them per texel through the triangles.
+                camo_uv, covered = baked(lambda g: g["uv"] if second else g["uv2"])
+                if camo_uv is None:
+                    return np.asarray(bg, np.float32)
+                camo_uv = uvbake.grow(camo_uv, covered)
+            else:
+                camo_uv = texel_uv()
+            return _camo(pat, camo_uv * np.asarray(tiling, np.float32), bg, cols)
+        # The paint index scheme.
+        _kind, entries, sets, uv2 = model
+        sets = dict(sets)
+        idx, covered = baked(lambda g: None if g.get("paint") is None else np.eye(5, dtype=np.float32)[np.clip(g["paint"], 0, 4)])
+        if idx is None:
+            c = next((e[0] for e in entries if e[0] is not None), (0.4, 0.4, 0.4))
+            return np.asarray(c, np.float32)
+        idx = uvbake.grow(idx, covered)
+        which = np.argmax(idx, -1)
+        out = np.zeros((h, w, 3), np.float32)
+        base_uv = None
+        for i, (colour, camo) in enumerate(entries):
+            on = which == i
+            if not on.any() or colour is None:
+                continue
+            out[on] = colour
+            if camo in sets and sets[camo][0]:
+                pat = self._pattern(sets[camo][0])
+                cols = sets[camo][1]
+                if pat is not None and any(c is not None for c in cols):
+                    if base_uv is None:
+                        base_uv = texel_uv()
+                    field = _camo(pat, base_uv * sets[camo][2], colour, cols)
+                    out[on] = field[on]
+        return out
+
+    # -- variants ---------------------------------------------------------------------------------------------
+
+    @property
+    def variants(self) -> list[dict]:
+        """The unit's other looks: [{name, extras, materials: {item index: material}}] (see `modelpack.Pack.add`);
+        empty when it has none."""
+        self._finish()
+        out = []
+        if self.gen == "bf1":
+            for hash_, label, env in self._climates():
+                out.append(self._variant(label, {"env": env, "source": "location", "label": label},
+                                         lambda mesh, k: (self.materials(mesh, hash_), k)))
+        for faction, other in self.siblings:
+            counterpart = self._counterparts(other)
+            if counterpart is None:
+                continue
+            source, meshes = counterpart
+            out.append(self._variant(faction, {"faction": faction, "team": faction, "source": "faction",
+                                               "label": faction},
+                                     lambda mesh, k, s=source, ms=meshes: (self.materials(ms.get(mesh, mesh), 0, s), k)))
+        out = [v for v in out if v["materials"]][:3]
+        if out:
+            own = faction_of(self.vs, self.blueprint) if self.siblings else None
+            extras = {"default": True, "source": "default", "label": "default"}
+            if own:
+                extras.update(faction=own, team=own)
+            out.insert(0, {"name": "default", "extras": extras, "materials": {}})
+        return out
+
+    def _variant(self, name: str, extras: dict, materials_of) -> dict:
+        """A variant: each section's material in it where it differs from the default's."""
+        swapped: dict[int, dict] = {}
+        made: dict = {}
+        for (mesh, index), (at, sec_name) in self._sections.items():
+            if at in swapped:
+                continue
+            mats, k = materials_of(mesh, index)
+            mat = mats[k] if 0 <= k < len(mats) else None
+            if mat is None:
+                continue
+            r = self._recipe(mat, mats, sec_name, mesh, index)
+            if r["key"] == self._key_at(at):
+                continue
+            if r["key"] not in made:
+                made[r["key"]] = self._make(r, self._geos_at(at))
+            swapped[at] = made[r["key"]]
+        return {"name": name, "extras": extras, "materials": swapped}
+
+    def _climates(self) -> list[tuple[int, str, str]]:
+        """Battlefield 1's climate variations of this vehicle: (name hash, label, env)."""
+        bundle = self.vs.bundle_of(self.blueprint).lower()
+        found = []
+        for name, entry in self.vs.sb.ebx.items():
+            m = re.search(r"_variation_([a-z]+)$", name)
+            if not m or m.group(1) not in ENV_WORDS or (entry.bundle or "").lower().rsplit("/", 1)[-1] != bundle.rsplit("/", 1)[-1]:
+                continue
+            part = self.vs.partition(name)
+            ov = part.primary if part is not None else None
+            if ov is None or ov.type != "ObjectVariation" or not ov.get("NameHash"):
+                continue
+            found.append((int(ov.get("NameHash")) & 0xFFFFFFFF, m.group(1), ENV_WORDS[m.group(1)]))
+        return sorted(set(found))
+
+    def _counterparts(self, other: str):
+        """(materials source of a faction copy's bundle, {this vehicle's mesh: the copy's mesh}) or None."""
+        from .legacytexture import LegacyMaterials
+
+        part = self.vs.partition(other)
+        if part is None or not part.of_type("VehicleEntityData"):
+            return None
+        src = LegacyMaterials(self.vs, self.gen)
+        db = self.dbs.get(self.vs.bundle_of(other).lower())
+        if db:
+            src.read_variation_db(db)
+        root = component_tree(self.vs, part, part.of_type("VehicleEntityData")[0])
+        theirs = {FACTION_SUFFIX.sub("", n.mesh.rsplit("/", 1)[-1].lower()): n.mesh for n in _nodes(root) if n.mesh}
+        meshes = {}
+        for mesh, _k in self._sections:
+            tail = FACTION_SUFFIX.sub("", mesh.rsplit("/", 1)[-1].lower())
+            if tail in theirs:
+                meshes[mesh] = theirs[tail]
+        return src, meshes
+
+
+def _camo(pattern: np.ndarray, uv: np.ndarray, background, colours) -> np.ndarray:
+    """A camouflage per texel: the pattern read at `uv` (repeating), its red, green and blue picking the three
+    colours over the background (linear RGB)."""
+    from . import uvbake
+
+    c = uvbake.sample_wrap(pattern[..., :3], uv).astype(np.float32) / 255.0
+    bg = np.asarray(background, np.float32)
+    cols = [np.asarray(x, np.float32) if x is not None else bg for x in colours]
+    w = np.clip(c, 0, 1)
+    rest = np.clip(1.0 - w.sum(-1, keepdims=True), 0, 1)
+    total = np.maximum(w.sum(-1, keepdims=True) + rest, 1e-6)
+    return (rest * bg + w[..., 0:1] * cols[0] + w[..., 1:2] * cols[1] + w[..., 2:3] * cols[2]) / total
+
+
+def _cross_normal(normal: np.ndarray, geos: list, shape) -> np.ndarray | None:
+    """A normal map laid on by the first texture coordinates, baked into the space of the second (Battlefield 4's
+    camouflaged materials): each texel reads the map where its point of the surface has its first coordinates, and
+    the map's x, y are turned from the first coordinates' frame into the second's (the rotation, or mirror, between
+    the two over each triangle). None without geometry."""
+    from . import uvbake
+
+    dst, src = [], []
+    for g in geos:
+        if g.get("uv2") is None or g.get("uv") is None:
+            continue
+        f = np.asarray(g["faces"], np.int64).reshape(-1, 3)
+        dst.append(np.asarray(g["uv2"], np.float64)[f])
+        src.append(np.asarray(g["uv"], np.float64)[f])
+    if not dst:
+        return None
+    dst, src = np.concatenate(dst), np.concatenate(src)
+    h, w = shape
+    tid, bary = uvbake.raster(dst, w, h)
+    covered = tid >= 0
+    at = uvbake.grow(uvbake.interpolate(tid, bary, src), covered, 4)
+    n = uvbake.sample_wrap(normal, at).astype(np.float32) / 127.5 - 1.0
+    # Per triangle: the map from second to first coordinates, its orthogonal part.
+    e_dst = np.stack([dst[:, 1] - dst[:, 0], dst[:, 2] - dst[:, 0]], -1)
+    e_src = np.stack([src[:, 1] - src[:, 0], src[:, 2] - src[:, 0]], -1)
+    ok = np.abs(np.linalg.det(e_dst)) > 1e-12
+    a = np.tile(np.eye(2), (len(dst), 1, 1))
+    a[ok] = e_src[ok] @ np.linalg.inv(e_dst[ok])
+    u, _sv, vt = np.linalg.svd(a)
+    q = (u @ vt).astype(np.float32)
+    qt = uvbake.grow(uvbake.flat(tid, q.reshape(-1, 4), 0).astype(np.float32), covered, 4).reshape(h, w, 2, 2)
+    qt[~covered & (np.abs(qt).sum((-1, -2)) == 0)] = np.eye(2)
+    g_src = np.stack([n[..., 0], -n[..., 1]], -1)
+    g_dst = np.einsum("hwji,hwj->hwi", qt, g_src)
+    out = np.stack([g_dst[..., 0], -g_dst[..., 1], np.clip(n[..., 2], 0, 1)], -1)
+    out /= np.maximum(np.linalg.norm(out, axis=-1, keepdims=True), 1e-6)
+    return np.clip((out + 1.0) * 127.5 + 0.5, 0, 255).astype(np.uint8)

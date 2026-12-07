@@ -212,10 +212,24 @@ def fingerprint(cat, mesh_name: str) -> str:
     return hashlib.sha1(repr((mesh_name, getattr(e, "location", None))).encode()).hexdigest()[:16]
 
 
+#: A Battlefield 6 vehicle's faction look: the object variation beside its model named for the faction
+#: (`ov_veh_airplane_f14_base_pax`), the default being the other side's look.
+FACTION_VARIATION = re.compile(r"/ov_[^/]*?(?:_|)(pax)(?:_[^/]*)?$", re.I)
+#: The faction ids written: the variation's word, and the default's.
+FACTION_IDS = {"pax": "PAX"}
+DEFAULT_FACTION = "NATO"
+
+
 class VehicleLooks:
     """The materials of Battlefield 6 vehicles (see `looks`): a section's colour map is the one its shader block in
     the vehicles table names (`frostbitematerial.MaterialLinks.colour_map`), with the block's tint laid on; glass and
-    lamps by their material's name. Made once for the table, reset per vehicle (`for_unit`)."""
+    lamps by their material's name. Beside it, from the same block: the normal map (`..._nmt`: x, y in red and green,
+    metal in blue) and the colour map's alpha as smoothness (roughness = 1 - alpha).
+
+    Variants (`variants`): the faction look a vehicle has as an object variation of its own (`..._pax`: the Pax
+    Armata's paint of the F-14, the F/A-18F, the CB90, the HIMARS, the Marauder): its blocks are the default
+    blocks' keys shifted by the variation's name hash (`MaterialLinks.variant`). Made once for the table, reset per
+    vehicle (`for_unit`)."""
 
     def __init__(self, cat, largest: int = 1024):
         from .frostbitematerial import link_materials
@@ -223,52 +237,133 @@ class VehicleLooks:
         self.cat = cat
         self.links = link_materials(cat)
         self.largest = largest
-        self.images: dict[str, np.ndarray | None] = {}
+        self.images: dict = {}
         self.unit = None
 
-    def for_unit(self):
+    def for_unit(self, mesh: str | None = None):
         from .looks import Looks
 
         self.unit = Looks()
+        self.mesh = mesh
+        self._sections: dict = {}  # section key -> (item, material name)
         return self
 
     @property
     def items(self) -> list[dict]:
         return self.unit.items
 
-    def _image(self, texture: str):
+    def _image(self, texture: str, largest: int | None = None, alpha: bool = False):
         from .frostbite import UnsupportedFrostbite
-        from .frostbitelevel import _colour_map
+        from .frostbitelevel import _colour_map, _image
 
-        if texture not in self.images:
+        key = (texture, largest or self.largest, alpha)
+        if key not in self.images:
             try:
-                self.images[texture] = _colour_map(self.cat, self.links, texture, self.largest)
+                self.images[key] = (_image(self.cat, self.links, texture, largest or self.largest, alpha=True) if alpha
+                                    else _colour_map(self.cat, self.links, texture, largest or self.largest))
             except (UnsupportedFrostbite, ValueError, KeyError, OSError):
-                self.images[texture] = None
-                self.unit.counts["failed"] += 1
-        return self.images[texture]
+                self.images[key] = None
+                if self.unit is not None:
+                    self.unit.counts["failed"] += 1
+        return self.images[key]
+
+    def _normal_of(self, texture: str, block: bytes) -> str | None:
+        """The normal map beside a colour map in its block: `<name>_nmt` for `<name>_cs` (or the block's one `_nmt`
+        of the same folder)."""
+        names = self.links.blocks.get(block, ())
+        stem = texture.rsplit("_", 1)[0]
+        for n in names:
+            if n.rsplit("_", 1)[0] == stem and n.rsplit("_", 1)[-1].lower() in ("nmt", "nm", "nma") and n in self.links.headers:
+                return n
+        folder = texture.rsplit("/", 1)[0]
+        same = [n for n in set(names) if n.rsplit("/", 1)[0] == folder and n.lower().endswith("_nmt") and n in self.links.headers]
+        return same[0] if len(same) == 1 else None
 
     def of_section(self, mesh: str, section) -> int:
+        name = section.material or ""
+        at = self._material(mesh, name, section.key, section.key)
+        self._sections.setdefault(section.key, (at, name))
+        return at
+
+    def _material(self, mesh: str, name: str, block: bytes, default: bytes, made: dict | None = None):
+        """The material of a section drawn with shader block `block` (its own block `default`): its index in the
+        unit (`made` None), or the material itself in `made` (keyed as the unit would key it)."""
         from . import looks
 
-        name = section.material or ""
         kind = looks.kind_of(name)
         if kind == "glass":
-            return self.unit.index(("glass", name.lower()), lambda: looks.glass(name))
-        texture = self.links.colour_map(mesh, name, section.key)
-        image = self._image(texture) if texture else None
-        if image is not None and kind == "light" and np.mean(image[..., :3]) < looks.DARK:
-            image = None  # an emissive mask, black where it does not glow: the lamp is drawn in its colour
-        if image is None:
-            return self.unit.index(("flat", kind, name.lower() if kind == "light" else ""),
-                                   lambda: looks.flat(name, kind))
-        tint = self.links.tints.get(section.key)
-        key = (texture, tint)
+            key, make = ("glass", name.lower()), (lambda: looks.glass(name))
+        else:
+            texture = (self.links.colour_map(mesh, name, block) if block == default
+                       else self.links.variant_colour_map(mesh, name, block, default))
+            image = self._image(texture) if texture else None
+            if image is not None and kind == "light" and np.mean(image[..., :3]) < looks.DARK:
+                image = None  # an emissive mask, black where it does not glow: the lamp is drawn in its colour
+            if image is None:
+                key, make = ("flat", kind, name.lower() if kind == "light" else ""), (lambda: looks.flat(name, kind))
+            else:
+                tint = self.links.tints.get(block)
+                normal = self._normal_of(texture, block)
+                key = (texture, tint, normal)
 
-        def make():
-            im = looks.tinted(image, tint) if tint is not None else image
-            cut = im.ndim == 3 and im.shape[2] == 4
-            return looks.textured(texture.rsplit("/", 1)[-1], im, kind, cut,
-                                  key=f"{texture} {tint}" if tint is not None else texture)
+                def make():
+                    im = looks.tinted(image, tint) if tint is not None else image
+                    cut = im.ndim == 3 and im.shape[2] == 4
+                    k = f"{texture} {tint}" if tint is not None else texture
+                    m = looks.textured(texture.rsplit("/", 1)[-1], im, kind, cut, key=k)
+                    nm = self._image(normal, looks.DETAIL_SIDE, alpha=True) if normal else None
+                    cs = None if cut else self._image(texture, looks.DETAIL_SIDE, alpha=True)
+                    mr = None
+                    if cs is not None:
+                        metal = None
+                        if nm is not None:
+                            metal = nm[..., 2].astype(np.float32) / 255.0
+                        mr = looks.mr_map(1.0 - cs[..., 3].astype(np.float32) / 255.0, metal)
+                    else:
+                        m.update(roughness=0.7, metallic=0.0)
+                    return looks.with_maps(m, looks.normal_map(nm, two_channel=True) if nm is not None else None, mr,
+                                           key=k)
+        if made is None:
+            return self.unit.index(key, make)
+        if key not in made:
+            made[key] = make()
+        return key
 
-        return self.unit.index(key, make)
+    @property
+    def variants(self) -> list[dict]:
+        """The vehicle's faction looks besides its default (see `modelpack.Pack.add`); empty when it has none."""
+        from .frostbitelevel import variation_hash
+
+        if not self.mesh:
+            return []
+        folder = self.mesh.rsplit("/art/", 1)[0] + "/art/"
+        found = []
+        # The base model's variation first (a vehicle may have more: its launcher's, its wheels').
+        for name in sorted(self.cat.ebx, key=lambda n: ("_base" not in n.rsplit("/", 1)[-1], n)):
+            m = FACTION_VARIATION.search(name)
+            if m and name.startswith(folder) and "/skins/" not in name:
+                h = variation_hash(self.cat, name)
+                if h:
+                    found.append((FACTION_IDS[m.group(1).lower()], h))
+        out = []
+        for faction, h in found:
+            if any(v["name"] == faction for v in out):
+                continue
+            made: dict = {}
+            swapped: dict[int, dict] = {}
+            for key, (at, name) in self._sections.items():
+                block = self.links.variant(key, h)
+                if block is None or at in swapped:
+                    continue
+                k = self._material(self.mesh, name, block, key, made)
+                own = next((kk for kk, i in self.unit._at.items() if i == at), None)
+                if k != own:
+                    swapped[at] = made[k]
+            if swapped:
+                out.append({"name": faction, "extras": {"faction": faction, "team": faction, "source": "faction",
+                                                        "label": faction}, "materials": swapped})
+        if out:
+            out.insert(0, {"name": "default", "extras": {"default": True, "faction": DEFAULT_FACTION,
+                                                         "team": DEFAULT_FACTION, "source": "default",
+                                                         "label": "default"}, "materials": {}})
+        return out

@@ -169,9 +169,13 @@ antennas, running gear, turret, gun, rotor), with `model-pack.json`. The levels
 are the game's own. Each surface carries its look (`--no-textures` leaves it
 out): the game's colour map with its paint baked in (Battlefield 4 and 1 paint
 a grey map in the shader: the paint mask says where, the base and camouflage
-colours what - laid on as their average, not as the pattern), cut-outs (nets,
-grilles) alpha-tested, glass transparent, lamps in their colour, and every
-surface's colour as a vertex colour for a draw without textures. The full level
+colours and the camouflage pattern what; Battlefield 1's aircraft paint schemes
+part by part), on the full level its normal and roughness/metal maps, cut-outs
+(nets, grilles) alpha-tested, glass transparent, lamps in their colour, and every
+surface's colour as a vertex colour for a draw without textures. A vehicle's
+faction or climate looks come as glTF material variants (`KHR_materials_variants`;
+Battlefield 6 `NATO`/`PAX`, Battlefield 4 `US`/`RU`/`CN`, Battlefield 1 desert),
+listed per unit in `model-pack.json`. The full level
 is the vehicle's finest mesh level whole
 (nothing simplified), the coarse level the game's next one, the far level the
 game's coarsest one after that with 600 to 8,000 triangles; a vehicle whose game

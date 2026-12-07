@@ -20,6 +20,14 @@ the map's average with its paint, so a draw without textures has the right colou
 both sides), BLEND for glass, `extras.kind` paint, glass, light, track or decal. Images are shared by every level of
 detail, at most 1,024 pixels a side, smaller where a unit's would pass about 3 MB.
 
+Version 3: on the finest level a material may add `normalTexture` (tangent space, +y up, JPEG) and
+`metallicRoughnessTexture` (green roughness, blue metal; factors 1), at most 512 pixels a side and about 2 MB a
+unit; the coarse and far levels draw a twin of it without them (constant roughness/metal factors). A unit with other
+looks than its default (a faction's paint, a climate's) carries them as glTF's `KHR_materials_variants` (in
+`extensionsUsed`, not required): the variants at the root (`extras`: default, label, faction, team, env, source),
+the default first and drawn by `primitive.material`; a primitive whose paint changes maps each variant to its
+material. The index entry lists the variants (`variants`).
+
 The levels are the game's own: full = the mesh's finest level of detail whole (never simplified), coarse = its next
 level, far = the coarsest level after that with `FAR_MIN` to `FAR_MAX` triangles (`lod_chain`). Only a mesh without
 such a level gets one simplified (`lods_of`).
@@ -43,8 +51,9 @@ import numpy as np
 
 PACK_FORMAT = "3dheat-model-pack"
 CATALOG_FORMAT = "3dheat-catalog"
-#: The unit file's own version (`asset.extras.version`): 2 since the parts carry their materials and textures.
-UNIT_VERSION = 2
+#: The unit file's own version (`asset.extras.version`): 2 since the parts carry their materials and textures, 3 since
+#: they carry normal and roughness/metal maps, baked camouflage and paint schemes, and variants.
+UNIT_VERSION = 3
 PARTS = ("hull", "aerial", "gear", "turret", "gun", "rotor")
 #: Triangles of a simplified coarse level, by domain: only for a mesh the game gives no lower level of.
 BUDGET = {"person": 2000, "ground": 2600, "air": 3000, "heli": 3000, "sea": 6000, "item": 800}
@@ -423,11 +432,12 @@ class _Bin:
                                "count": len(idx), "type": "SCALAR"})
         return {"primitives": [{"attributes": {"POSITION": pa}, "indices": len(self.accessors) - 1, "mode": 4}]}
 
-    def mesh_geo(self, g, colours: list, fallback: int) -> dict:
+    def mesh_geo(self, g, colours: list, fallback: int, lod: int = 0) -> dict:
         """A part with materials: one primitive per material, the one with most triangles first (a reader that takes
         only the first primitive still gets the body), each with its own vertices: POSITION, TEXCOORD_0 where the
         material has a texture, COLOR_0 (the material's colour, unsigned bytes) and the material. `colours` is each
-        material's (sRGB RGBA bytes, textured); triangles of material -1 take `fallback`."""
+        material's (sRGB RGBA bytes, textured, its glTF material on the finest level and on the others, the variant
+        mappings on each - see `material_table`); triangles of material -1 take `fallback`."""
         v, f, uv, mat = geo(g)
         v = np.asarray(v, np.float32)
         f = np.asarray(f, np.int64).reshape(-1, 3)
@@ -443,7 +453,7 @@ class _Bin:
             self.accessors.append({"bufferView": pv, "componentType": 5126, "count": len(vm), "type": "VEC3",
                                    "min": vm.min(0).tolist(), "max": vm.max(0).tolist()})
             attrs = {"POSITION": len(self.accessors) - 1}
-            rgba, textured = colours[int(m)]
+            rgba, textured, gl, mappings = colours[int(m)]
             if textured and uv is not None:
                 um = np.ascontiguousarray(np.asarray(uv, np.float32)[used])
                 self.accessors.append({"bufferView": self.add(um.tobytes(), 34962), "componentType": 5126,
@@ -457,18 +467,26 @@ class _Bin:
             self.accessors.append({"bufferView": self.add(idx.tobytes(), 34963),
                                    "componentType": 5123 if idx.dtype == np.uint16 else 5125, "count": len(idx),
                                    "type": "SCALAR"})
-            prims.append({"attributes": attrs, "indices": len(self.accessors) - 1, "mode": 4, "material": int(m)})
+            far = 1 if lod else 0
+            prim = {"attributes": attrs, "indices": len(self.accessors) - 1, "mode": 4, "material": gl[far]}
+            if mappings[far]:
+                prim["extensions"] = {"KHR_materials_variants": {"mappings": mappings[far]}}
+            prims.append(prim)
         return {"primitives": prims}
 
 
-#: Images in a unit file: the longest side of each, and the bytes of all of them aimed at.
+#: Images in a unit file: the longest side of each, and the bytes of all of them aimed at - colour maps, normal and
+#: roughness/metal maps (the finest level only), and each further variant's own colour maps.
 IMAGE_SIDE = 1024
 IMAGE_BUDGET = 3_000_000
+DETAIL_SIDE = 512
+DETAIL_BUDGET = 2_000_000
+VARIANT_BUDGET = 3_000_000
 #: The colour of a surface whose material says nothing (sRGB).
 NEUTRAL = (0.45, 0.45, 0.43)
 
 
-def _encode(image: np.ndarray, alpha: bool, side: int) -> tuple[bytes, str]:
+def _encode(image: np.ndarray, alpha: bool, side: int, quality: int = 85) -> tuple[bytes, str]:
     import io
 
     from PIL import Image
@@ -481,45 +499,74 @@ def _encode(image: np.ndarray, alpha: bool, side: int) -> tuple[bytes, str]:
     if alpha:
         im.convert("RGBA").save(out, format="PNG", optimize=True)
         return out.getvalue(), "image/png"
-    im.convert("RGB").save(out, format="JPEG", quality=85)
+    im.convert("RGB").save(out, format="JPEG", quality=quality)
     return out.getvalue(), "image/jpeg"
 
 
-def material_table(materials: list[dict], b: _Bin) -> tuple[dict, list]:
-    """The glTF materials, textures, images and sampler of a unit's `materials` (see `Pack.add`), images embedded in
-    `b`; and each material's (COLOR_0 bytes, textured) for `_Bin.mesh_geo`. Images are shared by name, at most
-    `IMAGE_SIDE` a side, smaller where all of them would pass `IMAGE_BUDGET`."""
-    images: dict[str, int] = {}
-    blobs: dict[str, tuple[bytes, str]] = {}
-    side = IMAGE_SIDE
+def _blobs(materials: list[dict], field: str, side: int, budget: int, quality: int = 85) -> dict:
+    """The encoded images of one kind (`image`, `normal`, `mr`) of `materials`, by key: at most `side` a side,
+    halved until all of them fit `budget` (or 128 pixels)."""
     while True:
-        blobs = {}
+        blobs: dict[str, tuple[bytes, str]] = {}
         for m in materials:
-            im = m.get("image")
-            key = m.get("image_key") or str(id(im))
-            if im is not None and key not in blobs:
-                blobs[key] = _encode(im, m.get("alpha") == "MASK" and im.ndim == 3 and im.shape[2] == 4, side)
-        if sum(len(x[0]) for x in blobs.values()) <= IMAGE_BUDGET or side <= 256:
-            break
+            im = m.get(field)
+            if im is None:
+                continue
+            key = m.get(f"{field}_key" if field != "image" else "image_key") or f"{field} {id(im)}"
+            if key not in blobs:
+                alpha = field == "image" and m.get("alpha") == "MASK" and im.ndim == 3 and im.shape[2] == 4
+                blobs[key] = _encode(im, alpha, side, quality)
+        if sum(len(x[0]) for x in blobs.values()) <= budget or side <= 128:
+            return blobs
         side //= 2
-    gl_images, gl_textures, gl_materials, colours = [], [], [], []
-    for m in materials:
+
+
+def material_table(materials: list[dict], b: _Bin, variants: list[dict] | None = None) -> tuple[dict, list, list]:
+    """The glTF materials, textures, images and sampler of a unit's `materials` (see `Pack.add`), images embedded in
+    `b`; each material's (COLOR_0 bytes, textured, (glTF material on the finest level, on the others), (variant
+    mappings on the finest level, on the others)) for `_Bin.mesh_geo`; and the variants for the root's
+    `KHR_materials_variants`. Images are shared by key: colour maps at most `IMAGE_SIDE` a side (smaller where they
+    would pass `IMAGE_BUDGET`), normal and roughness/metal maps at most `DETAIL_SIDE` (`DETAIL_BUDGET`); a material
+    with such maps has a twin without them for the coarse and far levels. A variant's own colour maps fit
+    `VARIANT_BUDGET`."""
+    variants = [v for v in (variants or []) if v.get("materials") or v.get("extras", {}).get("default")]
+    if len(variants) < 2:
+        variants = []
+    extra = [m for v in variants for m in v["materials"].values()]
+    blobs = _blobs(materials, "image", IMAGE_SIDE, IMAGE_BUDGET)
+    for v in variants:
+        own = [m for m in v["materials"].values() if (m.get("image_key") or "") not in blobs]
+        blobs.update(_blobs(own, "image", IMAGE_SIDE, VARIANT_BUDGET))
+    details = {**_blobs(materials + extra, "normal", DETAIL_SIDE, DETAIL_BUDGET // 2, 90),
+               **_blobs(materials + extra, "mr", DETAIL_SIDE, DETAIL_BUDGET // 2, 90)}
+    gl_images, gl_textures, gl_materials = [], [], []
+    textures: dict[str, int] = {}
+
+    def texture(key: str, data: tuple[bytes, str], name: str) -> int:
+        if key not in textures:
+            gl_images.append({"bufferView": b.add(data[0], None), "mimeType": data[1], "name": name})
+            gl_textures.append({"source": len(gl_images) - 1, "sampler": 0})
+            textures[key] = len(gl_textures) - 1
+        return textures[key]
+
+    def material(m: dict, detail: bool) -> tuple[int, bool]:
         im = m.get("image")
-        key = m.get("image_key") or str(id(im))
         tex = None
         if im is not None:
-            if key not in images:
-                data, mime = blobs[key]
-                gl_images.append({"bufferView": b.add(data, None), "mimeType": mime, "name": key.rsplit("/", 1)[-1]})
-                gl_textures.append({"source": len(gl_images) - 1, "sampler": 0})
-                images[key] = len(gl_textures) - 1
-            tex = images[key]
-        colour = tuple(float(c) for c in (m.get("colour") or NEUTRAL)[:3])
-        pbr: dict = {"baseColorFactor": [1.0, 1.0, 1.0, float(m.get("opacity", 1.0))], "metallicFactor": 0.0,
-                     "roughnessFactor": 0.8}
+            key = m.get("image_key") or f"image {id(im)}"
+            tex = texture(key, blobs[key], key.rsplit("/", 1)[-1].split(" ")[0])
+        pbr: dict = {"baseColorFactor": [1.0, 1.0, 1.0, float(m.get("opacity", 1.0))],
+                     "metallicFactor": float(m.get("metallic", 0.0)), "roughnessFactor": float(m.get("roughness", 0.8))}
         if tex is not None:
             pbr["baseColorTexture"] = {"index": tex}
         gm: dict = {"name": m.get("name", ""), "pbrMetallicRoughness": pbr}
+        if detail and m.get("mr") is not None:
+            key = m.get("mr_key") or f"mr {id(m['mr'])}"
+            pbr.update(metallicFactor=1.0, roughnessFactor=1.0,
+                       metallicRoughnessTexture={"index": texture(key, details[key], "mr")})
+        if detail and m.get("normal") is not None and tex is not None:
+            key = m.get("normal_key") or f"normal {id(m['normal'])}"
+            gm["normalTexture"] = {"index": texture(key, details[key], "normal"), "texCoord": 0, "scale": 1.0}
         if m.get("alpha") == "MASK" and tex is not None:
             gm.update(alphaMode="MASK", alphaCutoff=float(m.get("cutoff", 0.5)))
         elif m.get("alpha") == "BLEND":
@@ -529,13 +576,35 @@ def material_table(materials: list[dict], b: _Bin) -> tuple[dict, list]:
         if m.get("kind"):
             gm["extras"] = {"kind": m["kind"]}
         gl_materials.append(gm)
+        return len(gl_materials) - 1, tex is not None
+
+    def pair(m: dict) -> tuple[tuple[int, int], bool]:
+        full, textured = material(m, True)
+        has_detail = m.get("mr") is not None or (m.get("normal") is not None and m.get("image") is not None)
+        return (full, material(m, False)[0] if has_detail else full), textured
+
+    colours = []
+    for m in materials:
+        gl, textured = pair(m)
+        colour = tuple(float(c) for c in (m.get("colour") or NEUTRAL)[:3])
         rgba = [int(round(255 * min(1.0, max(0.0, c)))) for c in colour] + [int(round(255 * float(m.get("opacity", 1.0))))]
-        colours.append((rgba, tex is not None))
+        colours.append([rgba, textured, gl, ([], [])])
+    for vi, v in enumerate(variants):
+        for at, vm in sorted(v["materials"].items()):
+            gl, _textured = pair(vm)
+            for far in (0, 1):
+                maps = colours[at][3][far]
+                hit = next((x for x in maps if x["material"] == gl[far]), None)
+                if hit is None:
+                    maps.append({"material": gl[far], "variants": [vi]})
+                else:
+                    hit["variants"].append(vi)
     out = {"materials": gl_materials}
     if gl_images:
         out.update(images=gl_images, textures=gl_textures,
                    samplers=[{"magFilter": 9729, "minFilter": 9987, "wrapS": 10497, "wrapT": 10497}])
-    return out, colours
+    root = [{"name": v["name"], "extras": dict(v.get("extras") or {})} for v in variants]
+    return out, [tuple(c) for c in colours], root
 
 
 def joints_of(pivots: dict, full: dict) -> dict:
@@ -557,25 +626,25 @@ def joints_of(pivots: dict, full: dict) -> dict:
 
 def write_unit_glb(path: Path, lods: list[dict], pivots: dict, meta: dict, asset_extras: dict,
                    dm: list | None = None, sources: list[tuple[int, bool]] | None = None,
-                   materials: list[dict] | None = None) -> int:
+                   materials: list[dict] | None = None, variants: list[dict] | None = None) -> int:
     """Writes one unit; `dm` is a list of (name, verts, faces, extras), `sources` each level's (game level,
-    simplified), `materials` the unit's materials its parts' triangles name (see `Pack.add`). Returns the file's
-    size."""
+    simplified), `materials` the unit's materials its parts' triangles name and `variants` its other looks (see
+    `Pack.add`). Returns the file's size."""
     joints = joints_of(pivots, lods[0] if lods else {})
     b = _Bin()
     meshes: list[dict] = []
     nodes: list[dict] = [{"name": "unit", "children": [], "extras": meta}]
-    table, colours = ({}, [])
+    table, colours, looks = ({}, [], [])
     fallback = -1
     if materials:
         materials = list(materials) + [{"name": "unresolved", "colour": NEUTRAL}]
         fallback = len(materials) - 1
-        table, colours = material_table(materials, b)
+        table, colours, looks = material_table(materials, b, variants)
 
-    def node(name: str, parent: int, v=None, f=None, extras=None, g=None) -> int:
+    def node(name: str, parent: int, v=None, f=None, extras=None, g=None, lod: int = 0) -> int:
         n: dict = {"name": name}
         if g is not None and materials and len(g[1]):
-            meshes.append(b.mesh_geo(g, colours, fallback))
+            meshes.append(b.mesh_geo(g, colours, fallback, lod))
             n["mesh"] = len(meshes) - 1
         elif v is not None and len(f):
             meshes.append(b.mesh(v, f))
@@ -593,7 +662,7 @@ def write_unit_glb(path: Path, lods: list[dict], pivots: dict, meta: dict, asset
             if not len(lod[part][1]):
                 continue
             g = lod[part]
-            node(part, li, g[0], g[1], joints.get(part), g)
+            node(part, li, g[0], g[1], joints.get(part), g, k)
     if dm:
         di = node("dm", 0)
         for name, v, f, ex in dm:
@@ -603,6 +672,9 @@ def write_unit_glb(path: Path, lods: list[dict], pivots: dict, meta: dict, asset
         "scene": 0, "scenes": [{"nodes": [0]}], "nodes": nodes, "meshes": meshes,
         "buffers": [{"byteLength": b.size}], "bufferViews": b.views, "accessors": b.accessors, **table,
     }
+    if looks:
+        gltf["extensionsUsed"] = ["KHR_materials_variants"]
+        gltf["extensions"] = {"KHR_materials_variants": {"variants": looks}}
     js = json.dumps(gltf, separators=(",", ":")).encode()
     js += b" " * ((-len(js)) % 4)
     binb = b"".join(b.chunks)
@@ -650,7 +722,8 @@ class Pack:
 
     def add(self, unit: str, levels, domain: str, kind: str, key: str = "", pivots: dict | None = None,
             aliases: list | None = None, dm: list | None = None, fingerprint: str = "", extra: dict | None = None,
-            anchor: str | None = None, materials: list[dict] | None = None) -> dict:
+            anchor: str | None = None, materials: list[dict] | None = None,
+            variants: list[dict] | None = None) -> dict:
         """Writes the unit from the game's levels of detail: `levels` is [(level index, {part: (verts, faces)})] in
         the figure frame, finest first (or one part set: the finest only). The full level is the finest whole;
         coarse and far are the game's own (`lods_of`); a part over `VERT_CAP` vertices is split (`fit_parts`).
@@ -658,8 +731,14 @@ class Pack:
         With `materials`, a part is (verts, faces, uvs, mats) - each triangle's material an index into `materials`,
         each a dict: name, image (8-bit RGB or RGBA, or None), image_key (images of the same key are written once),
         colour (sRGB 0-1: the texture's average times its tint, or the flat colour; written as COLOR_0), alpha
-        ("MASK" for cut-outs, "BLEND" for glass), cutoff, opacity, double (both sides drawn) and kind (paint,
-        glass, light, track, decal, emissive)."""
+        ("MASK" for cut-outs, "BLEND" for glass), cutoff, opacity, double (both sides drawn), kind (paint,
+        glass, light, track, decal, emissive), and optionally normal (RGB normal map, +y up), mr (RGB: roughness in
+        green, metal in blue), normal_key / mr_key, roughness and metallic (constants where there is no map).
+
+        `variants`: the unit's looks besides the default, for glTF's KHR_materials_variants: [{name, extras
+        ({default, label, faction, team, nation, env, source}), materials: {index into `materials`: the material
+        drawn there in this variant}}], the default first (`extras.default`, no materials). Written only with at
+        least one other look; the index entry lists them (`variants`)."""
         pivots = pivots or {}
         if isinstance(levels, dict):
             levels = [(0, levels)]
@@ -687,12 +766,17 @@ class Pack:
             "parts": sorted(lods[0], key=part_rank), "tris": [tris(x) for x in lods], "dm": len(dm or []),
             "sourceLods": [src for src, _s in sources], "textured": bool(materials),
         }
+        looks = [v for v in (variants or []) if v.get("materials") or (v.get("extras") or {}).get("default")]
+        if materials and len(looks) >= 2:
+            meta["variants"] = [{"name": v["name"], **{k: x for k, x in (v.get("extras") or {}).items()
+                                                       if k in ("default", "label", "team", "faction", "nation", "env",
+                                                                "source")}} for v in looks]
         if extra:
             meta.update(extra)
         size = write_unit_glb(self.folder / fname, lods, pivots, {"unit": unit, **meta},
                               {"source": self.index["source"], "version": UNIT_VERSION, "game": self.index["game"],
                                "gameBuild": self.index["gameBuild"], "unit": unit, "scale": 1}, dm, sources,
-                              materials)
+                              materials, looks if len(looks) >= 2 else None)
         self.bytes += size
         entry = {**meta, "file": fname, "aliases": sorted(set(aliases or [])), "fingerprint": fingerprint,
                  "gameBuild": self.index["gameBuild"], "source": self.index["source"],

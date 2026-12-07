@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.10.0
+
+- Vehicles carry their camouflage as the game paints it (`models`): Battlefield 4 lays the pattern (`gameplay/camo/*`,
+  read from the weapons superbundle) by the first texture coordinates and the colour map by the second, so the
+  pattern - black the background colour, red, green and blue the three camouflage colours, at the material's tiling -
+  is baked into the colour map through each triangle. Battlefield 1 does the same with the shader's
+  `CamoPatternTexture` and its colours, and its `Index` shader (the paint schemes of the aircraft) paints each part by
+  the paint index its vertices carry, plain or with one of two camouflage sets. The paint mask says where.
+- Normal and roughness/metal maps on the full level: `normalTexture` (tangent space, green up, the two-channel maps
+  rebuilt) and `metallicRoughnessTexture` (green roughness = 1 - gloss or smoothness, blue metal), at most 512 pixels
+  and about 2 MB a unit; the coarse and far levels carry none. Battlefield 4's normal maps lie on the first texture
+  coordinates and are baked onto the colour map's second ones, turned with each triangle.
+- Faction and climate looks as glTF material variants (`KHR_materials_variants`, the default first and drawn by any
+  reader): Battlefield 6's `PAX` look next to the `NATO` default, Battlefield 1's desert colouring (`env` `desert`)
+  the game puts on a vehicle on desert maps, and Battlefield 4's vehicles each faction has as its own copy (`US`,
+  `RU`, `CN` by the bundle). Each variant names its `faction`/`team`, `env` and `source`; `model-pack.json` lists
+  them per unit (`variants`). Unlock and paid skins are left out.
+- The unit files are version 3; packs written before are rewritten by the next `models`.
+
 ## 0.9.0
 
 - Vehicles look as in the game (`models`): every surface carries its material - the game's colour map (embedded

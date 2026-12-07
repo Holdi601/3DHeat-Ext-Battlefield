@@ -152,10 +152,12 @@ def models(args) -> int:
         done = same = failed = 0
         bps = vs.blueprints()
         looks = None
+        siblings: dict = {}
         if getattr(args, "textures", True):
-            from .legacygear import VehicleLooks
+            from .legacygear import VehicleLooks, faction_siblings
 
             looks = VehicleLooks(vs)
+            siblings = faction_siblings(vs, bps)
         print(f"{folder}: {len(bps)} vehicles", flush=True)
         for bp in bps:
             d = describe(vs, bp)
@@ -167,11 +169,12 @@ def models(args) -> int:
                 continue
             try:
                 dm: list = []
-                lk = looks.for_unit(bp) if looks is not None else None
+                lk = looks.for_unit(bp, siblings.get(bp, [])) if looks is not None else None
                 levels, pivots, notes = build_vehicle(vs, bp, d["domain"], dm, looks=lk)
                 e = pack.add(d["id"], levels, d["domain"], d["class"], key=d["key"], pivots=pivots, dm=dm, fingerprint=fp,
                              extra={"name": d["name"], "nation": d["nation"], "blueprint": bp, "notes": notes[:4]},
-                             materials=lk.items if lk is not None else None)
+                             materials=lk.items if lk is not None else None,
+                             variants=lk.variants if lk is not None else None)
                 done += 1
                 print(f"  {d['id']}: {e['parts']} {e['tris']} tris, {e['dm']} hit regions, "
                       f"{e['length']} x {e['width']} x {e['height']} m{_looked(lk)}", flush=True)
@@ -216,11 +219,12 @@ def _models6(install: Path, folder: str, root: Path, args) -> int:
             same += 1
             continue
         try:
-            lk = looks.for_unit() if looks is not None else None
+            lk = looks.for_unit(mesh) if looks is not None else None
             levels, pivots, notes = build(cat, mesh, d["domain"], d["class"], looks=lk)
             e = pack.add(vid, levels, d["domain"], d["class"], key=d["key"], pivots=pivots, fingerprint=fp,
                          extra={"name": d["name"], "nation": d["nation"], "mesh": mesh, "notes": notes},
-                         materials=lk.items if lk is not None else None)
+                         materials=lk.items if lk is not None else None,
+                         variants=lk.variants if lk is not None else None)
             done += 1
             print(f"  {vid}: {e['parts']} {e['tris']} tris, {e['length']} x {e['width']} x {e['height']} m{_looked(lk)}",
                   flush=True)

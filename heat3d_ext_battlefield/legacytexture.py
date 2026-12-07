@@ -83,6 +83,8 @@ class Material:
     textures: dict = field(default_factory=dict)
     vectors: dict = field(default_factory=dict)
     shader: str = ""
+    #: Boolean shader parameters (lower-case name -> value): `usepaintmask`, `useuv2forcamo`, ...
+    bools: dict = field(default_factory=dict)
 
 
 def _params(values) -> list[tuple[str, object]]:
@@ -102,6 +104,11 @@ def _vectors(values) -> dict[str, np.ndarray]:
             except (TypeError, ValueError):
                 continue
     return out
+
+
+def _bools(values) -> dict[str, bool]:
+    return {str(t["ParameterName"]).lower(): bool(t.get("Value")) for t in values or []
+            if isinstance(t, dict) and "ParameterName" in t}
 
 
 def colour_param(params: list[tuple[str, str | None]]) -> str | None:
@@ -125,6 +132,9 @@ class LegacyMaterials:
     generation: str
     #: Mesh asset (lower case) -> {variation hash: [texture params per material]} from the variation databases.
     variations: dict[str, dict[int, list[list[tuple[str, str | None]]]]] = field(default_factory=dict)
+    #: Mesh asset (lower case) -> {variation hash: [(vectors, bools) per material]}: what a variation's
+    #: `MeshMaterialVariation` sets besides textures (its textures are in `variations`).
+    shaders: dict[str, dict[int, list[tuple[dict, dict]]]] = field(default_factory=dict)
     _dbs: set = field(default_factory=set)
 
     def read_variation_db(self, db_name: str) -> None:
@@ -141,23 +151,55 @@ class LegacyMaterials:
                 mesh = self._name(e.get("Mesh"))
                 if not mesh:
                     continue
-                mats = []
+                mats, shaders = [], []
                 for m in e.get("Materials") or []:
-                    mats.append([(p, self._name(v)) for p, v in _params(m.get("TextureParameters") if isinstance(m, dict) else None)])
-                self.variations.setdefault(mesh.lower(), {}).setdefault(int(e.get("VariationAssetNameHash") or 0), mats)
+                    m = m if isinstance(m, dict) else {}
+                    params = [(p, self._name(v)) for p, v in _params(m.get("TextureParameters"))]
+                    vectors, bools = {}, {}
+                    mv = self._instance(part, m.get("MaterialVariation"))
+                    sh = (mv.get("Shader") if mv is not None else None) or {}
+                    if sh:
+                        # The variation's own shader values: what it paints (colours, camouflage, its textures).
+                        params = params + [(p, self._name(v)) for p, v in _params(sh.get("TextureParameters"))]
+                        vectors, bools = _vectors(sh.get("VectorParameters")), _bools(sh.get("BoolParameters"))
+                    mats.append(params)
+                    shaders.append((vectors, bools))
+                h = int(e.get("VariationAssetNameHash") or 0)
+                self.variations.setdefault(mesh.lower(), {}).setdefault(h, mats)
+                self.shaders.setdefault(mesh.lower(), {}).setdefault(h, shaders)
 
     def _name(self, value) -> str | None:
         if value is None or not hasattr(value, "partition"):
             return None
         return self.source.name_of(value.partition)
 
-    def materials(self, mesh: str) -> list[Material]:
-        """The materials of a mesh asset, in its order."""
+    def _instance(self, part, value):
+        """The instance a pointer names: in `part`, or in the partition an import names."""
+        if value is None:
+            return None
+        if not hasattr(value, "partition"):
+            got = part.resolve(value)
+            return got if hasattr(got, "get") else None
+        name = self.source.name_of(value.partition)
+        other = self.source.partition(name) if name else None
+        if other is None:
+            return None
+        return next((i for i in other.instances if i.guid == value.instance), None)
+
+    def variation_hashes(self, mesh: str) -> list[int]:
+        """The variations the databases read give a mesh asset (0 the default look)."""
+        return sorted(self.variations.get(mesh.lower(), {}))
+
+    def materials(self, mesh: str, variation: int = 0) -> list[Material]:
+        """The materials of a mesh asset, in its order; in object variation `variation` (its name hash) where the
+        databases read give one: its textures and shader values over the default's."""
         part = self.source.partition(mesh)
         if part is None:
             return []
         out = []
-        variation = self.variations.get(mesh.lower(), {}).get(0, [])
+        default = self.variations.get(mesh.lower(), {}).get(0, [])
+        own = self.variations.get(mesh.lower(), {}).get(variation, []) if variation else []
+        own_shaders = self.shaders.get(mesh.lower(), {}).get(variation, []) if variation else []
         listed = part.primary.get("Materials") if part.primary is not None else None
         # The asset's own list is the order a section's index counts; the partition may hold them in another.
         order = [part.resolve(r) for r in listed or []] if listed else part.of_type("MeshMaterial")
@@ -169,21 +211,32 @@ class LegacyMaterials:
             shader_name = self._name(sh.get("Shader")) or ""
             params = [(p, self._name(v)) for p, v in _params(sh.get("TextureParameters"))]
             vectors = _vectors(sh.get("VectorParameters"))
-            if k < len(variation) and variation[k]:
-                params = variation[k] + params
+            bools = _bools(sh.get("BoolParameters"))
+            if k < len(default) and default[k]:
+                params = default[k] + params
             if shader_name:
                 preset = self.source.partition(shader_name)
                 if preset is not None and preset.primary is not None and preset.primary.type == "SurfaceShaderPreset":
                     sp = preset.primary.get("ShaderPreset") or {}
                     params = params + [(p, self._name(v)) for p, v in _params(sp.get("TextureParameters"))]
                     vectors = {**_vectors(sp.get("VectorParameters")), **vectors}
+                    bools = {**_bools(sp.get("BoolParameters")), **bools}
+            if k < len(own) and own[k]:
+                # A variation's textures win over the default's (the later of a name is kept below).
+                params = params + own[k]
+            if k < len(own_shaders):
+                vectors = {**vectors, **own_shaders[k][0]}
+                bools = {**bools, **own_shaders[k][1]}
             textures: dict = {}
             for p, v in params:
                 # Kept when the texture is not in these bundles too: that the shader takes one says what it does.
                 if v or p.lower() not in textures:
                     textures[p.lower()] = v or textures.get(p.lower())
-            out.append(Material(name=f"{k}", texture=colour_param(params), textures=textures, vectors=vectors,
-                                shader=shader_name))
+            colour = colour_param(params)
+            if own and k < len(own) and own[k]:
+                colour = colour_param(own[k]) or colour
+            out.append(Material(name=f"{k}", texture=colour, textures=textures, vectors=vectors,
+                                shader=shader_name, bools=bools))
         return out
 
 
