@@ -251,6 +251,12 @@ def _checks(found: dict, levels: Path) -> list[Check]:
     return checks
 
 
+#: The version whose vehicle packs are current (raise it with the unit file version: tests check the pair).
+MODELS_OUTPUT_VERSION = "0.10.0"
+#: The unit file version MODELS_OUTPUT_VERSION was set for.
+MODELS_OUTPUT_FORMAT = 3
+
+
 def _game(key: str, maps, output_version: str) -> GameSpec:
     label, folder_name, _ = GAMES[key]
     return GameSpec(
@@ -259,6 +265,8 @@ def _game(key: str, maps, output_version: str) -> GameSpec:
         platforms=("windows-x64",),
         # New content beside new maps: the catalogue and the vehicle models, and the items the install holds.
         contents=_contents, extract_content=_extract_content, catalog_items=_catalog_items,
+        # The vehicle packs of an older unit file version (3 since 0.10.0) are outdated, so `extract` rewrites them.
+        content_output_versions={"models": MODELS_OUTPUT_VERSION},
     )
 
 

@@ -1,0 +1,76 @@
+"""The manager calls older outputs outdated (maps and the vehicle pack alone) and takes map ids in any case."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from heat3d_ext_battlefield.app import entry
+from heat3d_ext_battlefield.app.manifest import Manifest, game_status
+from heat3d_ext_battlefield.app.spec import GameSpec, MapSource, Spec
+from heat3d_ext_battlefield.modelpack import UNIT_VERSION
+from heat3d_ext_battlefield.standalone_spec import MODELS_OUTPUT_FORMAT, MODELS_OUTPUT_VERSION, SPEC
+
+
+def test_models_output_version_follows_the_unit_format():
+    # A new unit file version must raise MODELS_OUTPUT_VERSION (to the version that brings it) and its format.
+    assert MODELS_OUTPUT_FORMAT == UNIT_VERSION
+    for g in SPEC.games:
+        assert g.content_output_versions["models"] == MODELS_OUTPUT_VERSION
+
+
+def _install(tmp_path: Path):
+    game = tmp_path / "game"
+    (game / "mp").mkdir(parents=True)
+    src = game / "mp" / "alps.toc"
+    src.write_bytes(b"synthetic level")
+    tab = game / "vehicles.toc"
+    tab.write_bytes(b"synthetic table")
+    levels = tmp_path / "levels"
+    out = levels / "bf1"
+    out.mkdir(parents=True)
+    for name in ("mp_alps.glb", "catalog.json"):
+        (out / name).write_bytes(b"x")
+
+    g = GameSpec(
+        "bf1", "Battlefield 1", lambda given: game, subdir="bf1",
+        maps=lambda root: [MapSource("mp_alps", "Alps", [src])],
+        extract=lambda *a: [], existing_outputs=lambda o, m: [o / f"{m.id}.glb"], output_version="0.9.0",
+        contents=lambda root: [MapSource("models", "Vehicle models", [tab], kind="models"),
+                               MapSource("catalog", "Catalogue", [tab], kind="catalog")],
+        extract_content=lambda *a: [], content_output_versions={"models": "0.10.0"},
+    )
+    return g, game, levels, out, src, tab
+
+
+def _record(man, game, m, outs, version, levels):
+    man.record(game, m, outs, version, "1", levels)
+    man.entries[next(k for k in man.entries if k.lower().endswith(m.id.lower()))]["extracted_at"] = "2001-01-01T00:00:00Z"
+
+
+def test_content_and_map_versions(tmp_path):
+    g, game, levels, out, src, tab = _install(tmp_path)
+    man = Manifest(out, "heat3d-battlefield")
+    # the map recorded under another case (`MP_Alps`), by 0.9.0: current, not missing
+    _record(man, game, MapSource("MP_Alps", "Alps", [src]), [out / "mp_alps.glb"], "0.9.0", levels)
+    _record(man, game, MapSource("models", "m", [tab], kind="models"), [out / "catalog.json"], "0.9.0", levels)
+    _record(man, game, MapSource("catalog", "c", [tab], kind="catalog"), [out / "catalog.json"], "0.9.0", levels)
+    man.save()
+    st = game_status(g, game, levels, "heat3d-battlefield")
+    assert [(m.id, m.state) for m in st["_states"]] == [("mp_alps", "current")]
+    assert {c.id: c.state for c in st["_content_states"]} == {"models": "outdated", "catalog": "current"}
+
+    # a map extracted by an older version than the game's output version is outdated
+    man = Manifest(out, "heat3d-battlefield")
+    _record(man, game, MapSource("mp_alps", "Alps", [src]), [out / "mp_alps.glb"], "0.8.0", levels)
+    man.save()
+    assert list(Manifest(out, "heat3d-battlefield").entries).count("MP_Alps") == 0  # one record per map
+    st = game_status(g, game, levels, "heat3d-battlefield")
+    assert [(m.id, m.state) for m in st["_states"]] == [("mp_alps", "outdated")]
+
+
+def test_extract_takes_map_ids_in_any_case(tmp_path):
+    g, game, levels, out, src, tab = _install(tmp_path)
+    spec = Spec("heat3d-battlefield", "BF", "x/y", "0.10.0", tools={}, default_tool="", games=[g], module="x")
+    jobs = entry._jobs(spec, levels, {"bf1": game}, game_key=None, ids=["MP_Alps", "CONTENT:Models"], states=set(),
+                       content=False, say=lambda *_: None)
+    assert sorted(j[2].id for j in jobs) == ["models", "mp_alps"]

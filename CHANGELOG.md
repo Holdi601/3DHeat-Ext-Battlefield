@@ -18,6 +18,9 @@
   `RU`, `CN` by the bundle). Each variant names its `faction`/`team`, `env` and `source`; `model-pack.json` lists
   them per unit (`variants`). Unlock and paid skins are left out.
 - The unit files are version 3; packs written before are rewritten by the next `models`.
+- The app's `status` calls a vehicle pack of an older unit file version outdated (its own output version, 0.10.0,
+  beside the levels'), so the normal extract rewrites it; map ids are taken in any case (`MP_Alps` is `mp_alps`),
+  in `extract <ids>` and in the record of what is extracted.
 
 ## 0.9.0
 
