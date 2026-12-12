@@ -1,10 +1,11 @@
 ---
-title: Battlefield V, 4 and 1 levels
+title: Battlefield V, 4, 1 and 3 levels
 ---
 
-# Battlefield V, Battlefield 4 and Battlefield 1 levels
+# Battlefield V, Battlefield 4, Battlefield 1 and Battlefield 3 levels
 
-`levels` and `level` also read Battlefield V, Battlefield 4 and Battlefield 1.
+`levels` and `level` also read Battlefield V, Battlefield 4, Battlefield 1 and
+Battlefield 3.
 Give the game's folder with `--game` (or set `HEAT3D_BATTLEFIELD_GAME`); the
 command line does not look for these games by itself (the standalone program
 does). Battlefield 1942, Vietnam, 2 and 2142 have
@@ -22,8 +23,8 @@ heat3d-battlefield-maps level all --game "<the Battlefield 1 folder>" -o levels/
   out.
 - `level <name>` writes one level as `<Level>.glb`, named as the game names the
   level (`MP_Prison.glb`, `XP1_001.glb`). Without `-o` it goes to
-  `$HEAT3D_LEVELS/battlefield-4/` (or `battlefield-1`, `battlefield-v`) when
-  that is set.
+  `$HEAT3D_LEVELS/battlefield-4/` (or `battlefield-1`, `battlefield-v`,
+  `battlefield-3`) when that is set.
 - `level all` writes every multiplayer level; `-o` is then a folder. With
   `--order FILE`, the names listed in the file (one a line; the last word of
   each line counts) go first, in that order.
@@ -31,12 +32,12 @@ heat3d-battlefield-maps level all --game "<the Battlefield 1 folder>" -o levels/
 - `--textures [PIXELS]` writes each placed mesh's colour map (at most PIXELS a
   side, 512 without a size) with its texture coordinates, alpha-tested where
   the map's alpha cuts the surface out (fences, foliage); and in Battlefield 1
-  and V the ground carries the game's colour map as one texture (up to 4,096 pixels,
-  about 2 m a pixel). A map the level's bundles do not hold leaves its surface
+  and V, and the Battlefield 3 levels that have one, the ground carries the
+  game's colour map as one texture (up to 4,096 pixels, about 2 m a pixel). A map the level's bundles do not hold leaves its surface
   in the flat colour of its kind.
 
 Expect 20 to 60 seconds and 100 to 130 MB a level (Battlefield V: 30 to 50
-seconds and 130 to 170 MB); a level whose meshes keep
+seconds and 130 to 170 MB; Battlefield 3: 5 to 35 seconds and 60 to 145 MB); a level whose meshes keep
 their buffers in other parts of the install takes a couple of minutes more
 the first time it needs them.
 
@@ -44,10 +45,11 @@ the first time it needs them.
 
 | Part | What |
 |---|---|
-| `ground:terrain` | the heightfield: the play area at 1 to 3 m, the rest of the terrain square coarser; coloured by the game's colour map in Battlefield 1 and V (with `--textures`: that map as its texture; `ground:terrain outside the colour map` for any of it the map does not cover), by slope in Battlefield 4 and where a level has no colour map |
+| `ground:terrain` | the heightfield: the play area at 1 to 3 m, the rest of the terrain square coarser; coloured by the game's colour map in Battlefield 1 and V and the Battlefield 3 levels that have one (with `--textures`: that map as its texture; `ground:terrain outside the colour map` for any of it the map does not cover), by slope in Battlefield 4 and where a level has no colour map |
 | `structure:buildings`, `structure:props`, `structure:rocks`, `structure:trees`, `structure:infrastructure`, `water:water` | every mesh the level places, by what its asset path says it is, in flat colours; with `--textures`, one part per colour map, `<kind> t_<texture>` |
 
-Every part name ends in ` @battlefield-4/<Level>`, ` @battlefield-1/<Level>` or ` @battlefield-v/<Level>`.
+Every part name ends in ` @battlefield-4/<Level>`, ` @battlefield-1/<Level>`, ` @battlefield-v/<Level>` or
+` @battlefield-3/<Level>`.
 The 3DHeat viewer reads that: a level loaded once is kept in its level
 library, and a table whose `map` column names that level is offered it, and
 gets it by itself when no level is loaded.
@@ -85,7 +87,8 @@ applied. Expansion levels of Battlefield 4 keep their bundles whole in the
 
 Nothing is decrypted: none of these files is encrypted. The payloads of
 Battlefield 4 and 1 are LZ4 blocks or stored as they are, Battlefield V's
-ZStandard blocks; no Oodle library is needed.
+ZStandard blocks, Battlefield 3's zlib blocks or stored as they are; no Oodle
+library is needed.
 
 **Battlefield V** keeps no table per level: `Data/layout.toc` names a bundle
 manifest in one of the install's packages, which lists every file of the
@@ -96,6 +99,26 @@ carry. The bundles are binary (big-endian), their entries named by SHA-1 and
 found through `cas.cat`. Partitions, meshes and terrain are read as
 Battlefield 1's; a chunk list stores the first three fields of each GUID
 big-endian, and a texture's header is four bytes longer.
+
+**Battlefield 3** is read as Battlefield 4 is, with these differences:
+
+- Its tables carry a key in their header and are XOR-decoded with it.
+- Its partitions have a header of their own, and their objects are not
+  padded to sixteen bytes.
+- Its expansion levels keep their bundles whole in the `.sb`, in a form of
+  their own: no block chain for a payload that does not shrink, every payload
+  starting on sixteen bytes, chunk GUIDs with their first fields big-endian.
+- Most mesh buffers and textures sit in the chunk tables beside the levels
+  (`Chunks0.toc`, `Xp<n>Chunks.toc`), outside any bundle.
+- Its MeshSet layout is its own, and a mesh's buffers may follow its header in
+  the resource itself.
+- Static model group copies stand in the collision's extended mesh shape, one
+  record per copy.
+- The terrain's height pages are mostly in the streaming tree itself, in a
+  tree of its own before the quadtree of chunks; a level's colour map, where
+  it has one, ends the chunks after the layer masks (BC1, 260 texels a page).
+- Texture headers and format codes are its own; material variations are
+  objects of their own.
 
 ## What is left out
 
@@ -108,25 +131,59 @@ big-endian, and a texture's header is four bytes longer.
 - Two Battlefield 1 levels have no terrain resource; they are written without
   ground.
 - Battlefield V's campaign, co-op, weekly and faction-swap levels.
+- Battlefield 3: surfaces whose shader keeps its textures in the level's
+  compiled shader database stay in their kind's flat colour (a third to a
+  half of a level's sections are textured). Levels with no colour map are
+  tinted by slope. Five levels (the four Close Quarters levels and MP_011)
+  have no terrain resource; they are written without ground.
 
-## Untested: Battlefield 3, Hardline, 2042 and Bad Company 2
+## Battlefield: Bad Company 2
 
-`levels` and `level` also take these four games' folders with `--game`. Their
+`levels` and `level` also read Bad Company 2 from the folder given with
+`--game` (the standalone program finds it in the EA, Origin and Steam
+folders).
+
+```bash
+heat3d-battlefield-maps levels --game "<the Bad Company 2 folder>"
+heat3d-battlefield-maps level MP_001 --game "<the Bad Company 2 folder>"
+heat3d-battlefield-maps level all --game "<the Bad Company 2 folder>" -o levels/battlefield-bad-company-2
+```
+
+- `levels` lists the 61 multiplayer levels in the game's own spelling: each
+  game mode of a map is its own level (`MP_001`, `MP_001SR`, `MP_001SDM`),
+  with the Bad Company 1 maps (`BC1_Oasis_CQ`) and the Vietnam levels
+  (`NAM_MP_002CQ`). The campaign's `SP_` levels are not listed; `level`
+  still writes one by name.
+- `level <name>` writes `<Level>.glb` to `battlefield-bad-company-2`: the
+  terrain (the play area at 1 m, coarser rings round it) and every placed
+  mesh, in flat colours by kind. Textures and water are not read: past the
+  position, a vertex's layout belongs to its shader, so texture coordinates
+  cannot be found reliably.
+- Expect 10 to 40 seconds and 100 to 220 MB a level (4 to 7 million triangles).
+
+How it is read (`frostbite15.py`): a level folder sits in
+`Dist/win32/levels` and, for patches and the levels added later, in
+`Package/levels`; the newer copy of a file wins. A level's archives list much
+that they do not hold; that is read from the shared `*_common` folders or, for
+a game mode added later, from its map's base level. The level's partition
+(binary DBX) is followed through object references, blueprints and object
+sets; model groups pair their copies with the transforms of their Havok
+partition. Meshes are drawn from their `MeshData`, positions stored as half
+floats. `tools/probe_bc2_ground.py` checks every level's placed objects
+against its terrain.
+
+## Untested: Hardline and 2042
+
+`levels` and `level` also take these two games' folders with `--game`. Their
 readers were written from public format notes and have not been run on the
 games' own files yet, so `levels` and `level` print
 `untested - needs the game installed` beside the game's name. Levels go to
-`battlefield-3`, `battlefield-hardline`, `battlefield-2042` and
-`battlefield-bad-company-2`.
+`battlefield-hardline` and `battlefield-2042`.
 
-- **Battlefield 3** and **Battlefield Hardline** are read as Battlefield 4 is.
-  Battlefield 3's tables carry a key in their header and are XOR-decoded with
-  it. Mesh and texture layouts are Battlefield 4's until checked.
+- **Battlefield Hardline** is read as Battlefield 4 is, with Battlefield 4's
+  mesh and texture layouts until checked.
 - **Battlefield 2042** is read as Battlefield 6 is. The level types it looks
   for are Battlefield 6's, so placed meshes may not be found; the output says
   what was placed.
-- **Battlefield: Bad Company 2** reads the `Levels/<level>/*.fbrb` archives:
-  the placed meshes (flat colours) and the heightfields. Textures and water are
-  not read. When a level's pieces cannot be read, `level` names what is
-  missing instead of writing a file.
 
 This tool is not affiliated with EA or DICE; trademarks belong to their owners.

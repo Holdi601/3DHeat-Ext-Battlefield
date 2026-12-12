@@ -19,7 +19,7 @@ game wins:
 1. the game's executable in the folder (`bf3.exe`, `bf4.exe`, ...; the names
    are the ones the games are known to ship, not checked for the untested
    ones);
-2. the layout: Bad Company 2's `Levels/<level>/level-00.fbrb` archives;
+2. the layout: Bad Company 2's `Dist/win32/levels/<level>/level-00.fbrb` archives;
    Battlefield V's `layout.toc` with a bundle manifest and no superbundle
    tables (`manifest.ManifestInstall`); Battlefield 1's `Patch` beside
    `Data/Win32/installation`; a `Data/cas.cat` (Battlefield 3, Hardline or 4,
@@ -67,8 +67,8 @@ class Game:
 GAMES: dict[str, Game] = {
     g.key: g
     for g in (
-        Game("bc2", "Battlefield: Bad Company 2", "battlefield-bad-company-2", True, "fbrb", ("bfbc2game.exe",)),
-        Game("bf3", "Battlefield 3", "battlefield-3", True, "superbundle", ("bf3.exe",)),
+        Game("bc2", "Battlefield: Bad Company 2", "battlefield-bad-company-2", False, "fbrb", ("bfbc2game.exe",)),
+        Game("bf3", "Battlefield 3", "battlefield-3", False, "superbundle", ("bf3.exe",)),
         Game("bf4", "Battlefield 4", "battlefield-4", False, "superbundle", ("bf4.exe", "bf4_x86.exe")),
         Game("bfh", "Battlefield Hardline", "battlefield-hardline", True, "superbundle", ("bfh.exe", "bfh_x86.exe")),
         Game("bf1", "Battlefield 1", "battlefield-1", False, "superbundle", ("bf1.exe", "bf1_trial.exe")),
@@ -102,7 +102,7 @@ def by_executable(folder: Path) -> str | None:
 
 
 def by_archives(folder: Path) -> str | None:
-    """Bad Company 2: a `Levels` folder whose levels are `.fbrb` archives."""
+    """Bad Company 2: level folders of `.fbrb` archives under `Dist/win32/levels` or `Package/levels`."""
     from .frostbite15 import is_bc2_install
 
     return "bc2" if is_bc2_install(folder) else None

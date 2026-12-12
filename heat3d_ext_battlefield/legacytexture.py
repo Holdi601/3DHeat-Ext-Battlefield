@@ -53,14 +53,15 @@ FORMATS = {
 }
 #: Battlefield V numbers its formats as Battlefield 1 does.
 FORMATS["bfv"] = FORMATS["bf1"]
-#: Battlefield 3 and Hardline (untested): the public notes on Battlefield 3's
-#: texture res give the same type hash (0x5C4954A6) and the older numbering
-#: with BC1 0, BC3 3 and BC4 4 as Battlefield 4's; Hardline's are taken from
-#: Battlefield 4 with no note to go on. Battlefield 3's header offsets are not
-#: pinned by the notes either: Battlefield 4's are used, unverified, so colour
-#: maps (`--textures`) are the first thing to check once the game is installed.
+#: Battlefield 3's texture res has Battlefield 4's type hash (0x5C4954A6), its
+#: header its own offsets (`read_header`). Hardline (untested): Battlefield 4's
+#: numbering and header, with no note to go on.
 TEXTURE_RES["bf3"] = TEXTURE_RES["bfh"] = TEXTURE_RES["bf4"]
-FORMATS["bf3"] = FORMATS["bfh"] = FORMATS["bf4"]
+FORMATS["bfh"] = FORMATS["bf4"]
+#: Battlefield 3, read off a level's textures (bytes a pixel of the largest mip, the names' suffixes, decoding and
+#: looking): BC1 0 (`_d`, `_s`), BC3 2 (`_d` with alpha, masks), BC1 normals 18; the others (1 byte a pixel 1, 10,
+#: 17; four bytes 9; ...) are not colour maps and are not read.
+FORMATS["bf3"] = {0: 57, 2: 61, 18: 55}
 
 #: Texture parameters that are a surface's colour map, best first.
 COLOUR_PARAMS = ("diffuse", "cs_texture", "basecolor", "color", "colour", "albedo", "colormap", "colourmap")
@@ -75,11 +76,13 @@ def read_header(res: bytes, generation: str, name: str = "texture") -> TextureIn
     format is not one this reads)."""
     if len(res) < 104:
         raise UnsupportedFrostbite(f"{name}: too short for a texture header")
-    kind, fmt = struct.unpack_from("<II", res, 8)
+    kind, fmt = struct.unpack_from("<II", res, 4 if generation == "bf3" else 8)
     # Battlefield V's header (136 bytes) has four more bytes before the size: width at 22, mips at 30, the chunk
     # at 32, the mip sizes at 48.
     shift = 4 if generation == "bfv" else 0
-    width, height = struct.unpack_from("<HH", res, 18 + shift)
+    # Battlefield 3's: a version word (10) first, the type at 4, the format at 8, a word, width and height at 16;
+    # the mip count, chunk and mip sizes where Battlefield 4 has them.
+    width, height = struct.unpack_from("<HH", res, 16 if generation == "bf3" else 18 + shift)
     mips = res[26 + shift]
     sizes = struct.unpack_from("<15I", res, 44 + shift)[: max(1, min(mips, 15))]
     return TextureInfo(name, kind, FORMATS[generation].get(fmt, 0), width, height, mips,
@@ -161,7 +164,10 @@ class LegacyMaterials:
         for db in part.of_type("MeshVariationDatabase"):
             for e in db.get("Entries") or []:
                 if not isinstance(e, dict):
-                    continue
+                    # Battlefield 3 keeps each entry as an instance of its own, the list pointing at them.
+                    e = part.resolve(e)
+                    if not hasattr(e, "get"):
+                        continue
                 mesh = self._name(e.get("Mesh"))
                 if not mesh:
                     continue

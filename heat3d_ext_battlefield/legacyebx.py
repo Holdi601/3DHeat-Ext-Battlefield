@@ -108,6 +108,8 @@ class Partition:
     guid: bytes
     imports: list[Import]
     instances: list[Instance]
+    #: The partition's own object: the first instance, but in Battlefield 3 the one whose GUID the header names.
+    primary_index: int = 0
 
     def of_type(self, *names: str) -> list[Instance]:
         return [i for i in self.instances if i.type in names]
@@ -120,7 +122,7 @@ class Partition:
 
     @property
     def primary(self) -> Instance | None:
-        return self.instances[0] if self.instances else None
+        return self.instances[self.primary_index] if self.instances else None
 
 
 class _Reader:
@@ -129,14 +131,24 @@ class _Reader:
         self.name = name
         if len(data) < 0x40:
             raise UnsupportedFrostbite(f"{name} is too short to be a partition")
-        (magic, self.abs_str, length, n_imp, n_inst, self.n_exp, _unk, n_types, n_fields,
-         len_names, len_str, n_arr, arr_start) = struct.unpack_from("<IIIIHHHHHHIII", data, 0)
+        (magic,) = struct.unpack_from("<I", data, 0)
         if magic != MAGIC:
             raise UnsupportedFrostbite(f"{name} has magic 0x{magic:08X}, not an older Frostbite partition")
+        self.bf3 = is_bf3_form(data)
+        if self.bf3:
+            # Battlefield 3: eleven words, the partition's GUID and its primary instance's GUID; every instance has
+            # its GUID before it; an instance run is three words (0, count, type).
+            (self.abs_str, length, n_imp, _zero, n_inst, n_types, n_fields, len_names, len_str, n_arr,
+             arr_start) = struct.unpack_from("<11I", data, 4)
+            self.guid = data[0x30:0x40]
+            at = 0x50
+        else:
+            (self.abs_str, length, n_imp, n_inst, self.n_exp, _unk, n_types, n_fields,
+             len_names, len_str, n_arr, arr_start) = struct.unpack_from("<IIIHHHHHHIII", data, 4)
+            self.guid = data[0x28:0x38]
+            at = 0x40
         if self.abs_str + length != len(data):
             raise UnsupportedFrostbite(f"{name}: the header's lengths do not add up to the file")
-        self.guid = data[0x28:0x38]
-        at = 0x40
         self.imports = [Import(data[at + i * 32 : at + i * 32 + 16], data[at + i * 32 + 16 : at + i * 32 + 32])
                         for i in range(n_imp)]
         at += n_imp * 32
@@ -152,8 +164,13 @@ class _Reader:
             h, first, count, align, t, size, _size2 = struct.unpack_from("<IIBBHHH", data, at + i * 16)
             self.types.append((names.get(h, f"0x{h:08X}"), first, count, max(align, 1), (t >> 4) & 0x1F, size))
         at += n_types * 16
-        self.runs = [struct.unpack_from("<HH", data, at + i * 4) for i in range(n_inst)]
-        at += n_inst * 4
+        if self.bf3:
+            self.runs = [struct.unpack_from("<II", data, at + i * 12 + 4)[::-1] for i in range(n_inst)]
+            self.n_exp = n_inst
+            at += n_inst * 12
+        else:
+            self.runs = [struct.unpack_from("<HH", data, at + i * 4) for i in range(n_inst)]
+            at += n_inst * 4
         at = (at + 15) & ~15
         self.arrays = [struct.unpack_from("<III", data, at + i * 12) for i in range(n_arr)]
         at += n_arr * 12
@@ -269,6 +286,13 @@ class _Reader:
         for run, (type_index, repeat) in enumerate(self.runs):
             name, _first, _count, align, _kind, size = self.types[type_index]
             for _ in range(repeat):
+                if self.bf3:
+                    # Battlefield 3: instances follow each other unaligned, each its GUID and then its whole
+                    # size, the field offsets counted from its start.
+                    out.append(Instance(name, self.d[end : end + 16], self.complex(type_index, end + 16), index))
+                    end += 16 + size
+                    index += 1
+                    continue
                 end = (end + align - 1) // align * align
                 guid = None
                 if run < self.n_exp:
@@ -286,8 +310,18 @@ class _Reader:
 
 def read_partition(data: bytes, name: str = "partition") -> Partition:
     reader = _Reader(data, name)
-    return Partition(reader.guid, reader.imports, reader.instances())
+    instances = reader.instances()
+    primary = 0
+    if reader.bf3:
+        own = data[0x40:0x50]
+        primary = next((i for i, inst in enumerate(instances) if inst.guid == own), 0)
+    return Partition(reader.guid, reader.imports, instances, primary)
+
+
+def is_bf3_form(data: bytes) -> bool:
+    """Battlefield 3's header: a zero word at 16, where Battlefield 4 and 1 count the instances (never none)."""
+    return len(data) >= 0x50 and struct.unpack_from("<I", data, 16)[0] == 0
 
 
 def partition_guid(data: bytes) -> bytes:
-    return data[0x28:0x38]
+    return data[0x30:0x40] if is_bf3_form(data) else data[0x28:0x38]

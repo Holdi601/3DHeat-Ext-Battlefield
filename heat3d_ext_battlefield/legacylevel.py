@@ -48,7 +48,7 @@ import numpy as np
 from .frostbite import UnsupportedFrostbite
 from .frostbitelevel import CINEMATIC, COLOURS, EFFECTS, LARGEST, LIGHTING, category
 from .legacy import LegacyInstall, open_install
-from .legacyebx import Import, Partition, Ref, read_partition
+from .legacyebx import Import, Partition, Ref, partition_guid, read_partition
 
 MESHSET = 0x49B156D4
 
@@ -126,7 +126,7 @@ class World:
             self._names = {}
             for name, entry in self.level.ebx.items():
                 try:
-                    head = self.install.payload(entry)[0x28:0x38]
+                    head = partition_guid(self.install.payload(entry))
                 except (UnsupportedFrostbite, OSError, ValueError):
                     continue
                 self._names.setdefault(head, name)
@@ -245,7 +245,7 @@ def walk(world: World, root_name: str) -> Placed:
                 return
             sub = world.partition(inst["BundleName"])
             if sub is not None and sub.instances:
-                visit(sub, sub.instances[0], _matrix(inst["BlueprintTransform"]) @ parent, depth + 1)
+                visit(sub, sub.primary, _matrix(inst["BlueprintTransform"]) @ parent, depth + 1)
             return
         if t.endswith("ReferenceObjectData") and "Blueprint" in inst.fields:
             if inst.get("Excluded") or NOT_SCENERY.match(t):
@@ -275,11 +275,11 @@ def walk(world: World, root_name: str) -> Placed:
     if root is None:
         raise UnsupportedFrostbite(f"the level partition {root_name} does not read")
     identity = np.eye(4)
-    visit(root, root.instances[0], identity, 0)
+    visit(root, root.primary, identity, 0)
     for mode in MODE_SUBLEVELS:
         sub = world.partition(prefix + mode)
         if sub is not None and sub.instances:
-            visit(sub, sub.instances[0], identity, 0)
+            visit(sub, sub.primary, identity, 0)
             placed.notes.append(f"mode sub-level {mode}")
             break
     return placed
@@ -368,11 +368,12 @@ def _choose(meshes: dict[str, MeshInfo], copies: dict[str, int], budget: int) ->
 
 def _geometry(world: World, info: MeshInfo, index: int, chunks):
     from .frostbitemesh import decode_sections
-    from .legacymesh import inline_buffers
+    from .legacymesh import INLINE_ALIGN, inline_buffers
 
+    gen = world.install.generation
     lod = info.mesh.lods[index]
     if lod.chunk == bytes(16):
-        buffers = inline_buffers(info.mesh, info.res, info.meta).get(index)
+        buffers = inline_buffers(info.mesh, info.res, info.meta, INLINE_ALIGN.get(gen, 1)).get(index)
     elif lod.chunk in world.level.chunks:
         buffers = world.install.payload(world.level.chunks[lod.chunk])
     else:
@@ -386,7 +387,7 @@ def _geometry(world: World, info: MeshInfo, index: int, chunks):
                     buffers = None
     if buffers is None:
         raise UnsupportedFrostbite("its buffers are in no chunk the install has")
-    return decode_sections(lod, buffers, info.name)
+    return decode_sections(lod, buffers, info.name, inline=gen in INLINE_ALIGN)
 
 
 # ---------------------------------------------------------------------------
@@ -560,7 +561,7 @@ def build_legacy_level(install: str | Path | LegacyInstall, level: str, budget: 
     root_name = level_root(world)
     root = world.partition(root_name)
     # The table's name, in the level's own spelling where that is the same name.
-    own = str(root.instances[0].get("Name") or "").replace("\\", "/").rsplit("/", 1)[-1] if root else ""
+    own = str(root.primary.get("Name") or "").replace("\\", "/").rsplit("/", 1)[-1] if root else ""
     display = own if own.lower() == str(world.level.name).lower() else str(world.level.name)
     model = LegacyLevelModel(display)
     report = model.report

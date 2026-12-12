@@ -604,6 +604,9 @@ BLOCK_HEADER = 8
 
 #: Compression methods, by the header's method word.
 BLOCK_METHODS = {
+    # Battlefield 3: the header is two words, the size and the compressed size; the method half of the second word
+    # is zero and the data zlib.
+    0x0000: "zlib",
     0x0070: "none",
     0x0270: "zlib",
     0x0970: "lz4",

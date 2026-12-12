@@ -41,7 +41,7 @@ import numpy as np
 
 from .frostbite import UnsupportedFrostbite
 from .legacy import LegacyEntry, LegacyInstall, LegacyLevel, read_flat_bundle, read_toc, read_tree
-from .legacyebx import Import, Ref, read_partition
+from .legacyebx import Import, Ref, partition_guid, read_partition
 
 #: Real vehicles by the words of their blueprint's name (normalised: letters and digits only), first match wins.
 REAL = (
@@ -224,7 +224,7 @@ class Vehicles:
             self._names = {}
             for name, entry in self.sb.ebx.items():
                 try:
-                    head = self.install.payload(entry)[0x28:0x38]
+                    head = partition_guid(self.install.payload(entry))
                 except (UnsupportedFrostbite, OSError, ValueError):
                     continue
                 self._names.setdefault(head, name)
@@ -262,8 +262,9 @@ class Vehicles:
         """Each drawn section of a mesh asset's MeshSet res: (positions, faces, part index per vertex, material name,
         (first, second texture coordinates), the material's index, paint index per vertex or None)."""
         from .frostbitemesh import decode_sections
-        from .legacymesh import inline_buffers, read_meshset
+        from .legacymesh import INLINE_ALIGN, inline_buffers, read_meshset
 
+        gen = self.install.generation
         e = self.sb.res.get(mesh_ebx.lower())
         if e is None:
             raise UnsupportedFrostbite(f"no MeshSet res {mesh_ebx}")
@@ -271,14 +272,14 @@ class Vehicles:
         mesh = read_meshset(res, self.install.generation, mesh_ebx)
         lod = mesh.lods[min(lod_index, len(mesh.lods) - 1)]
         if lod.chunk == bytes(16):
-            buf = inline_buffers(mesh, res, e.res_meta).get(mesh.lods.index(lod))
+            buf = inline_buffers(mesh, res, e.res_meta, INLINE_ALIGN.get(gen, 1)).get(mesh.lods.index(lod))
         else:
             ce = self.sb.chunks.get(lod.chunk) or self.install.any_chunk(lod.chunk)
             buf = self.install.payload(ce) if ce is not None else None
         if buf is None:
             raise UnsupportedFrostbite(f"{mesh_ebx}: its buffers are in no chunk the install has")
         out = []
-        for g in decode_sections(lod, buf, mesh_ebx):
+        for g in decode_sections(lod, buf, mesh_ebx, inline=gen in INLINE_ALIGN):
             s = lod.sections[g.index]
             part = paint = None
             for usage, _fmt, off, stream in s.elements:

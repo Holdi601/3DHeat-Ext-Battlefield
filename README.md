@@ -16,7 +16,7 @@ and the buildings under it, in the game's own coordinates.
 **The other Battlefield games:** every multiplayer level, from the game
 folder you give: `heat3d-battlefield-maps level all --game "<folder>" -o <dir>`
 writes `<Level>.glb` per level (terrain, placed meshes, with `--textures` their
-colour maps). See [Battlefield V, 4 and 1 levels](https://holdi601.github.io/3DHeat-Ext-Battlefield/level-battlefield-older.html)
+colour maps). See [Battlefield V, 4, 1 and 3 levels](https://holdi601.github.io/3DHeat-Ext-Battlefield/level-battlefield-older.html)
 and [Battlefield 1942, Vietnam, 2 and 2142 levels](https://holdi601.github.io/3DHeat-Ext-Battlefield/level-battlefield-refractor.html).
 
 | Game | Levels | Tried on the game's own files |
@@ -27,8 +27,8 @@ and [Battlefield 1942, Vietnam, 2 and 2142 levels](https://holdi601.github.io/3D
 | Battlefield 1 | terrain (with its colour map), placed meshes, colour maps | yes |
 | Battlefield 4 | terrain, placed meshes, colour maps | yes |
 | Battlefield Hardline | read as Battlefield 4 is | no: untested, needs the game installed |
-| Battlefield 3 | read as Battlefield 4 is, its tables decoded | no: untested, needs the game installed |
-| Battlefield: Bad Company 2 | terrain, placed meshes (flat colours) | no: untested, needs the game installed |
+| Battlefield 3 | terrain (with its colour map where the level has one), placed meshes, colour maps | yes |
+| Battlefield: Bad Company 2 | terrain, placed meshes (flat colours) | yes |
 | Battlefield 2142 | terrain (with its colour map), placed meshes, colour maps, water | yes |
 | Battlefield 2 | terrain (with its colour map), placed meshes, colour maps, water | yes |
 | Battlefield Heroes | read as Battlefield 2 is | no: untested, needs the game installed |
@@ -136,7 +136,7 @@ Without pip, the tool finds GameFiles in `HEAT3D_GAMEFILES`, in `../../gamefiles
 |---|---|---|
 | `levels [--install FOLDER]` | where the game is, and every level it ships | [levels and level](https://holdi601.github.io/3DHeat-Ext-Battlefield/level-battlefield.html) |
 | `level <level> [-o FILE] [options]` | one level as a `.glb` | [levels and level](https://holdi601.github.io/3DHeat-Ext-Battlefield/level-battlefield.html) |
-| `levels --game FOLDER`, `level <level>\|all --game FOLDER` | Battlefield V, 4 and 1: their multiplayer levels | [Battlefield V, 4 and 1](https://holdi601.github.io/3DHeat-Ext-Battlefield/level-battlefield-older.html) |
+| `levels --game FOLDER`, `level <level>\|all --game FOLDER` | Battlefield V, 4, 1 and 3: their multiplayer levels | [Battlefield V, 4, 1 and 3](https://holdi601.github.io/3DHeat-Ext-Battlefield/level-battlefield-older.html) |
 | `levels --game FOLDER`, `level <level>\|all --game FOLDER` | Battlefield 1942, Vietnam, 2 and 2142: their levels | [Battlefield 1942, Vietnam, 2 and 2142](https://holdi601.github.io/3DHeat-Ext-Battlefield/level-battlefield-refractor.html) |
 | `layouts <level>\|all --game FOLDER` | Battlefield 6, 4 and 1: each game mode's capture points, objectives, combat areas and spawns (each linked to its flag) as `<Level>.layouts.json` | [layouts](https://holdi601.github.io/3DHeat-Ext-Battlefield/layouts.html) |
 | `catalog [--game FOLDER]` | Battlefield 6, 4 and 1: every vehicle (name, class, side, the real vehicle), weapon and gadget as `<game>/catalog.json` | below |

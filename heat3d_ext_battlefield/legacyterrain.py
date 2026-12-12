@@ -87,6 +87,25 @@ orientations give 15 to 30. In Battlefield 4 the same bytes read so agree
 with nothing (the candidates decode to flat grey or noise) and no colour is
 read.
 
+Battlefield 3
+-------------
+The same resource with the header's fields elsewhere (`BF3_AT`): the node
+count at 17, the samples a side at 27, the height range at 43 and the box at
+84, the box being the first record of the heightfield's raster tree, which
+here carries pages of its own. Each of its nodes, depth first in the
+quadtree's child order::
+
+    box             six f32, the node's square (checked against its place)
+    u8              1: nothing more (an empty corner); else three more bytes,
+                    the last of them 1 when a page follows: `S x S` words and
+                    a 17 x 17 grid of (lowest, highest) words, 1,156 bytes
+    u8 has-children (only after the four bytes)
+
+Small levels carry every page here; the others only the root's, the rest in
+the streaming quadtree's chunks, which start with their page as Battlefield
+4's do. `inline_pages` reads the raster tree; its pages join the chunks' as
+candidates and pass the same checks.
+
 Superbundles not in cas mode
 ----------------------------
 Some expansion levels of Battlefield 4 keep their bundles whole in the
@@ -104,7 +123,7 @@ from pathlib import Path
 import numpy as np
 
 from .frostbite import UnsupportedFrostbite, decompress_payload
-from .legacy import LegacyInstall, apply_delta, read_toc
+from .legacy import LegacyInstall, _is_chain, apply_delta, read_toc
 
 #: The res type of a terrain's streaming tree, as bundle manifests give it.
 STREAMING_TREE = 0x22FE8AC8
@@ -114,6 +133,8 @@ NODE_COUNT_AT = 21
 SAMPLES_AT = 31
 HEIGHT_RANGE_AT = 47
 BOX_AT = 108
+#: The same in Battlefield 3: (node count, samples, height range, box); see "Battlefield 3".
+BF3_AT = (17, 27, 43, 84)
 #: The raster trees start here; their end is marked by a 0xFF byte.
 TREES_AT = 34
 END = 0xFF
@@ -194,14 +215,16 @@ def _parse_nodes(res: bytes, at: int) -> tuple[int, list[Node]]:
     return node(at, 0, 0, 0), nodes
 
 
-def read_tree(res: bytes, name: str = "terrain") -> LegacyTerrainTree:
+def read_tree(res: bytes, name: str = "terrain", generation: str = "bf4") -> LegacyTerrainTree:
     """The heightfield's parameters and the streaming quadtree of a terrain."""
-    if len(res) < BOX_AT + 24:
+    count_at, samples_at, range_at, box_at = BF3_AT if generation == "bf3" else (
+        NODE_COUNT_AT, SAMPLES_AT, HEIGHT_RANGE_AT, BOX_AT)
+    if len(res) < box_at + 24:
         raise UnsupportedFrostbite(f"{name}: too short for a terrain streaming tree")
-    (count,) = struct.unpack_from("<I", res, NODE_COUNT_AT)
-    (samples,) = struct.unpack_from("<I", res, SAMPLES_AT)
-    (height_range,) = struct.unpack_from("<f", res, HEIGHT_RANGE_AT)
-    box = struct.unpack_from("<6f", res, BOX_AT)
+    (count,) = struct.unpack_from("<I", res, count_at)
+    (samples,) = struct.unpack_from("<I", res, samples_at)
+    (height_range,) = struct.unpack_from("<f", res, range_at)
+    box = struct.unpack_from("<6f", res, box_at)
     side = box[3] - box[0]
     border = next((b for b in BORDERS if samples - 2 * b - 1 > 0 and not (samples - 2 * b - 2) & (samples - 2 * b - 1)), None)
     if border is None:
@@ -226,6 +249,47 @@ def read_tree(res: bytes, name: str = "terrain") -> LegacyTerrainTree:
     return LegacyTerrainTree(
         samples, height_range, (box[0], box[2], box[3], box[5]), (box[1], box[4]), nodes, at, border
     )
+
+
+def inline_pages(res: bytes, tree: LegacyTerrainTree, box_at: int = BF3_AT[3]) -> dict[tuple[int, int, int], np.ndarray]:
+    """The height pages a Battlefield 3 heightfield raster tree carries, by (depth, ix, iz); see "Battlefield 3"."""
+    n = tree.samples
+    extra = ((n - 2 * tree.border - 1) // 8 + 1) ** 2 * 4
+    x0, z0, _x1, _z1 = tree.square
+    side = tree.side
+    pages: dict[tuple[int, int, int], np.ndarray] = {}
+
+    def node(at: int, depth: int, ix: int, iz: int) -> int:
+        if depth > 16 or at + 25 > len(res):
+            raise ValueError
+        b = struct.unpack_from("<6f", res, at)
+        span = side / (1 << depth)
+        want = (x0 + ix * span, z0 + iz * span, x0 + (ix + 1) * span, z0 + (iz + 1) * span)
+        if max(abs(b[0] - want[0]), abs(b[2] - want[1]), abs(b[3] - want[2]), abs(b[5] - want[3])) > 1e-3 * span:
+            raise ValueError
+        at += 24
+        if res[at] == 1:
+            return at + 1
+        if res[at] != 0:
+            raise ValueError
+        if res[at + 3]:
+            pages[(depth, ix, iz)] = np.frombuffer(res, "<u2", n * n, at + 4).reshape(n, n)
+            at += n * n * 2 + extra
+        at += 4
+        children = res[at]
+        if children > 1:
+            raise ValueError
+        at += 1
+        if children:
+            for dx, dz in ((0, 0), (1, 0), (1, 1), (0, 1)):
+                at = node(at, depth + 1, 2 * ix + dx, 2 * iz + dz)
+        return at
+
+    try:
+        node(box_at, 0, 0, 0)
+    except (ValueError, struct.error, RecursionError):
+        return {}
+    return pages
 
 
 # ---------------------------------------------------------------------------
@@ -304,7 +368,11 @@ class ChunkTable:
                 continue
             with open(row[1], "rb") as handle:
                 handle.seek(row[2])
-                return decompress_payload(handle.read(row[3]))
+                data = handle.read(row[3])
+            # Battlefield 3 keeps a chunk that does not shrink as it is, not as a chain of blocks.
+            if getattr(self.install, "generation", "") == "bf3" and not _is_chain(data):
+                return data
+            return decompress_payload(data)
         return None
 
 
@@ -505,10 +573,12 @@ def read_pages(install: LegacyInstall, level: str) -> Pages:
     nearest page above them, at every 2**k-th sample.
     """
     res, own = _streaming_tree(install, level)
-    tree = read_tree(res, level)
+    tree = read_tree(res, level, install.generation)
     table = chunk_table(install)
     need = tree.samples * tree.samples * 2
     candidates: dict[tuple[int, int, int], np.ndarray] = {}
+    if install.generation == "bf3":
+        candidates.update(inline_pages(res, tree))
     missing = 0
     for node in tree.nodes:
         if not any(node.chunk) or node.size < need:
@@ -520,7 +590,7 @@ def read_pages(install: LegacyInstall, level: str) -> Pages:
             missing += 1
             continue
         if len(data) >= need:
-            candidates[(node.depth, node.ix, node.iz)] = height_page(tree, data)
+            candidates.setdefault((node.depth, node.ix, node.iz), height_page(tree, data))
 
     pages: dict[tuple[int, int, int], np.ndarray] = {}
     pending: dict[tuple[int, int, int], np.ndarray] = {}
@@ -658,6 +728,12 @@ def height_at(grid: np.ndarray, x0: float, z0: float, spacing: float, x, z) -> n
 COLOUR_SIDE = 260
 COLOUR_BORDER = 2
 COLOUR_BYTES = (COLOUR_SIDE // 4) ** 2 * 16
+#: Battlefield 3's: the same side in BC1 (DXT1), 33,800 bytes, the last of a chunk that holds the height page, then
+#: mask layers of 66 x 66 bytes (half the page's samples and a border of one), then the colours - a chunk carries
+#: them when what follows the page is that many bytes and a whole number of masks; one with masks alone does not.
+BF3_COLOUR_BYTES = (COLOUR_SIDE // 4) ** 2 * 8
+#: Brightest channel at or below which a Battlefield 3 texel counts as unpainted (black).
+BLACK = 3
 #: Mean difference (0..255) under which two pages are taken to agree: on a
 #: shared edge (the borders are copies of the neighbour's texels) and between
 #: a page halved and its parent's quadrant. Pages that are colormaps meet
@@ -666,9 +742,9 @@ SEAM_AGREES = 1.0
 PARENT_AGREES = 8.0
 
 
-def _bc3_rgb(data: bytes, side: int) -> np.ndarray:
-    """The colour of a BC3 image, (side, side, 3) uint8; alpha is ignored."""
-    blocks = np.frombuffer(data, dtype=np.uint8).reshape(-1, 16)[:, 8:]
+def _bc3_rgb(data: bytes, side: int, block: int = 16) -> np.ndarray:
+    """The colour of a BC3 image (or BC1, `block` 8), (side, side, 3) uint8; alpha is ignored."""
+    blocks = np.frombuffer(data, dtype=np.uint8).reshape(-1, block)[:, block - 8 :]
     ends = blocks[:, :4].copy().view("<u2")
     bits = blocks[:, 4:].copy().view("<u4")[:, 0]
 
@@ -678,6 +754,11 @@ def _bc3_rgb(data: bytes, side: int) -> np.ndarray:
 
     c0, c1 = rgb565(ends[:, 0]), rgb565(ends[:, 1])
     palette = np.stack([c0, c1, (2 * c0 + c1) // 3, (c0 + 2 * c1) // 3], 1)
+    if block == 8:
+        # BC1's three-colour blocks (first end not above the second): the half-way colour, then black.
+        three = ends[:, 0] <= ends[:, 1]
+        palette[three, 2] = (c0[three] + c1[three]) // 2
+        palette[three, 3] = 0
     index = (bits[:, None] >> (2 * np.arange(16, dtype=np.uint32))) & 3
     texels = np.take_along_axis(palette, index[:, :, None].astype(np.int64), 1)
     n = side // 4
@@ -728,18 +809,24 @@ def read_colormap(install: LegacyInstall, level: str, max_size: int = 4096):
     finer ones averaged; zero where no page covers the square.
     """
     res, own = _streaming_tree(install, level)
-    tree = read_tree(res, level)
+    tree = read_tree(res, level, install.generation)
     table = chunk_table(install)
+    bf3 = install.generation == "bf3"
+    size, block = (BF3_COLOUR_BYTES, 8) if bf3 else (COLOUR_BYTES, 16)
+    page = tree.samples ** 2 * 2 + ((tree.samples - 2 * tree.border - 1) // 8 + 1) ** 2 * 4
+    mask = ((tree.samples - 2 * tree.border - 1) // 2 + 2) ** 2
     found: dict[tuple[int, int, int], np.ndarray] = {}
     for node in tree.nodes:
-        if not any(node.chunk) or node.size < COLOUR_BYTES:
+        if not any(node.chunk) or node.size < size:
             continue
         data = table.get(node.chunk) if node.chunk in table else None
         if data is None and node.chunk in own:
             data = install.payload(own[node.chunk])
-        if data is None or len(data) < COLOUR_BYTES:
+        if data is None or len(data) < size:
             continue
-        found[(node.depth, node.ix, node.iz)] = _bc3_rgb(data[-COLOUR_BYTES:], COLOUR_SIDE)
+        if bf3 and (len(data) - page - size < 0 or (len(data) - page - size) % mask):
+            continue
+        found[(node.depth, node.ix, node.iz)] = _bc3_rgb(data[-size:], COLOUR_SIDE, block)
     found = {k: v for k, v in found.items() if _colour_agrees(found, k)}
     if not found:
         return None
@@ -752,18 +839,29 @@ def read_colormap(install: LegacyInstall, level: str, max_size: int = 4096):
         spacing *= 2
     n = int(round(side / spacing))
     image = np.zeros((n, n, 3), dtype=np.uint8)
+    covered = np.zeros((n, n), dtype=bool)
     for key in sorted(found):
         d, ix, iz = key
         page = found[key][COLOUR_BORDER:-COLOUR_BORDER, COLOUR_BORDER:-COLOUR_BORDER]
+        # Battlefield 3 leaves unpainted texels black (the shader's layers colour the ground there): those keep
+        # the coarser page's colour.
+        painted = page.max(2) > BLACK if bf3 else np.ones(page.shape[:2], bool)
         cells = int(round(side / (1 << d) / spacing))
         if cells < inner:
             f = inner // cells
             page = page.reshape(cells, f, cells, f, 3).mean((1, 3)).round().astype(np.uint8)
+            painted = painted.reshape(cells, f, cells, f).all((1, 3))
         elif cells > inner:
             # Stretched smoothly: a page repeated texel by texel showed its texels as blocks tens of metres wide
             # once the map was laid on the ground as a texture.
             from PIL import Image
 
             page = np.asarray(Image.fromarray(np.ascontiguousarray(page)).resize((cells, cells), Image.BILINEAR))
-        image[iz * cells : (iz + 1) * cells, ix * cells : (ix + 1) * cells] = page
+            painted = np.asarray(Image.fromarray(painted).resize((cells, cells), Image.NEAREST))
+        target = image[iz * cells : (iz + 1) * cells, ix * cells : (ix + 1) * cells]
+        target[painted] = page[painted]
+        covered[iz * cells : (iz + 1) * cells, ix * cells : (ix + 1) * cells] |= painted
+    if bf3 and covered.any() and not covered.all():
+        # Ground no page paints: the painted ground's mean colour, not black.
+        image[~covered] = image[covered].mean(0).round().astype(np.uint8)
     return image, x0, z0, spacing

@@ -37,6 +37,10 @@
     {
       "id": "bf1942",
       "name": "Battlefield 1942"
+    },
+    {
+      "id": "bc2",
+      "name": "Battlefield: Bad Company 2"
     }
   ],
   "platforms": [
@@ -89,7 +93,8 @@
       "Battlefield 6",
       "Battlefield 4",
       "Battlefield 1",
-      "Battlefield V"
+      "Battlefield V",
+      "Battlefield Bad Company 2"
     ],
     "paths": [
       "{programfiles}/EA Games/Battlefield 6",
@@ -106,7 +111,10 @@
       "{programfilesx86}/EA GAMES/Battlefield 2142",
       "{programfilesx86}/EA GAMES/Battlefield 2",
       "{programfilesx86}/EA GAMES/Battlefield Vietnam",
-      "{programfilesx86}/EA GAMES/Battlefield 1942"
+      "{programfilesx86}/EA GAMES/Battlefield 1942",
+      "{programfiles}/EA Games/Battlefield Bad Company 2",
+      "{programfilesx86}/EA GAMES/Battlefield Bad Company 2",
+      "{programfilesx86}/Origin Games/Battlefield Bad Company 2"
     ],
     "processes": [
       "bf6.exe",
@@ -116,7 +124,8 @@
       "BF2142.exe",
       "BF2.exe",
       "BfVietnam.exe",
-      "BF1942.exe"
+      "BF1942.exe",
+      "BFBC2Game.exe"
     ]
   }
 }

@@ -17,11 +17,24 @@
 - Battlefield Heroes is read as Battlefield 2 is, untested.
 - The app finds Battlefield V (as it finds 4 and 1) and Battlefield 2142, 2, Vietnam and 1942 where their installers
   put them, and extracts their levels with their colour maps (levels only: no catalogue or vehicle models for them).
-- Battlefield 3, Battlefield Hardline, Battlefield 2042 and Battlefield: Bad Company 2 in `levels` and `level`,
-  untested (written from public format notes; the tool prints `untested - needs the game installed`): Battlefield 3's
-  XOR-obfuscated tables, Hardline on Battlefield 4's readers, 2042 on Battlefield 6's, and Bad Company 2's `.fbrb`
-  archives, binary DBX partitions, MeshData and heightfields (`frostbite15`). `games.describe_install` names the game
-  in a folder, its level folder and whether it is untested.
+- Battlefield: Bad Company 2 levels (`frostbite15.py`), checked on the game's files: the `Dist/win32/levels` and
+  newer `Package/levels` folders (the Bad Company 1 maps, Vietnam and the later game modes included), what a level's
+  `.fbrb` archives list but leave to the `*_common` folders or its map's base level, the binary DBX partitions
+  (object references, blueprints, object sets, model groups paired with their Havok partition's transforms),
+  MeshData with half-float positions and shared vertex ranges, and the heightfields of the level's terrain. The 61
+  multiplayer levels are listed in the game's own spelling; flat colours, no textures or water.
+  `tools/probe_bc2_ground.py` checks the placed objects against the terrain. The app finds the game and extracts it.
+- Battlefield Hardline and Battlefield 2042 in `levels` and `level`, untested (written from public format notes;
+  the tool prints `untested - needs the game installed`): Hardline on Battlefield 4's readers, 2042 on Battlefield
+  6's. `games.describe_install` names the game in a folder, its level folder and whether it is untested.
+- Battlefield 3 levels, checked against the game's own files: its XOR-obfuscated tables, its expansion levels' bundles
+  stored whole in the `.sb` in a form of their own (`read_flat_bundle`), the chunks the tables beside the levels list
+  outside any bundle (`any_chunk`), payloads stored with no block header, its MeshSet layout and meshes with their
+  buffers in the resource itself (`legacymesh.LAYOUTS["bf3"]`, `INLINE_ALIGN`), static model group copies from the collision's extended mesh shape (`legacyhavok`), the height pages in the
+  streaming tree itself and the BC1 colour map after the layer masks (`legacyterrain.inline_pages`,
+  `read_colormap`), its texture header and formats, and material variations stored as objects (`legacytexture`).
+  `tools/probe_legacy_ground.py` checks the placed meshes against the terrain (bases on the ground, collision copies
+  turned the right way).
 - The signed table magics: `00 D1 CE 03` is Battlefield 4's signed form with an empty key (read in the clear, as
   `legacy` always did); `00 D1 CE 00` is the obfuscated one.
 

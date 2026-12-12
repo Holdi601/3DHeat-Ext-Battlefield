@@ -264,7 +264,7 @@ def _element(buffers: bytes, section: Section, element, formats, name: str) -> n
     return np.ascontiguousarray(raw).view(dtype).reshape(section.vertex_count, components).astype(np.float32)
 
 
-def decode_sections(lod: Lod, buffers: bytes, name: str = "mesh") -> list[SectionGeometry]:
+def decode_sections(lod: Lod, buffers: bytes, name: str = "mesh", inline: bool = False) -> list[SectionGeometry]:
     """
     Every drawn section of one level of detail, separately.
 
@@ -275,7 +275,7 @@ def decode_sections(lod: Lod, buffers: bytes, name: str = "mesh") -> list[Sectio
     6) in every drawn section of a level but a handful, which have two floats
     (format 2).
     """
-    if lod.chunk == bytes(16):
+    if lod.chunk == bytes(16) and not inline:
         raise UnsupportedFrostbite(f"{name}: this level of detail is stored inline, which is not read")
     if len(buffers) < lod.vertex_bytes + lod.index_bytes:
         raise UnsupportedFrostbite(

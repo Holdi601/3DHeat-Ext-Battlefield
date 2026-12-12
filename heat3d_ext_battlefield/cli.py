@@ -7,9 +7,9 @@ heat3d-battlefield-maps identify <file>
 
 `levels` lists the levels of the installed Battlefield 6 (any Frostbite game
 whose `Data` holds a `layout.toc`), or the multiplayer levels of a Battlefield V,
-4 or 1 folder given with --game, or the levels of a Battlefield 1942, Vietnam, 2
-or 2142 folder (Battlefield 3, Hardline, 2042, Bad Company 2 and Heroes too,
-untested: `games`), `level` writes one of them (or `all`)
+4, 1 or 3 folder given with --game, or the levels of a Battlefield 1942, Vietnam, 2,
+2142 or Bad Company 2 folder (Hardline, 2042 and Heroes too, untested:
+`games`), `level` writes one of them (or `all`)
 as a `.glb`, `layouts` writes what each of its game modes is played over
 (capture points, objectives, combat areas, spawns) as `<Level>.layouts.json`
 beside it (Battlefield 4 and 1),
@@ -165,9 +165,7 @@ def _other_levels(found, install: Path) -> int:
     _game_label(install)
     levels = game.levels()
     print(f"{len(levels)} levels of {game.title} in {install}")
-    # Bad Company 2 keys its levels in lower case; its folders keep the game's spelling.
-    shown = [value.name if isinstance(value, Path) else key for key, value in levels.items()]
-    for name in sorted(shown, key=str.lower):
+    for name in sorted(levels, key=str.lower):
         print(f"  {name}")
     return 0
 

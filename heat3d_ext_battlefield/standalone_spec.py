@@ -1,6 +1,6 @@
 """
 The standalone app's description of this tool (app/spec.py): the Battlefield
-6, V, 4, 1, 2142, 2, Vietnam and 1942 installs it reads, the checks before a level can be extracted, and
+6, V, 4, 1, 2142, 2, Vietnam, 1942 and Bad Company 2 installs it reads, the checks before a level can be extracted, and
 their levels as maps (new ones after a game update are found by
 app/manifest.py). `python -m heat3d_ext_battlefield.standalone_spec` runs the
 app from a checkout; the release executables run the same.
@@ -169,6 +169,53 @@ def _refractor_game(key: str) -> GameSpec:
     return GameSpec(key=key, label=label, find=_refractor_finder(key), subdir=subdir, maps=_maps_refractor,
                     extract=_extract_refractor, existing_outputs=_outputs, output_version="0.11.0",
                     platforms=("windows-x64",))
+
+
+# --------------------------------------------------------------------------- Bad Company 2
+
+
+#: Bad Company 2: (label, the folder its installers chose, its levels' folder).
+BC2 = ("Battlefield: Bad Company 2", "Battlefield Bad Company 2", "battlefield-bad-company-2")
+
+
+def _bc2_finder(given: str | None) -> Path | None:
+    from .frostbite15 import is_bc2_install
+
+    if given:
+        return Path(given) if is_bc2_install(given) else None
+    from .cli import LAUNCHER_FOLDERS
+
+    candidates = [*paths.steam_game_dirs(BC2[1]), *(Path(base) / BC2[1] for base in (*REFRACTOR_FOLDERS, *LAUNCHER_FOLDERS))]
+    return paths.first(candidates, is_bc2_install)
+
+
+def _maps_bc2(game: Path) -> list[MapSource]:
+    from .frostbite import UnsupportedFrostbite
+    from .frostbite15 import Bc2Install
+
+    try:
+        g = Bc2Install(game)
+    except (UnsupportedFrostbite, OSError):
+        return []
+    out = []
+    for name, level in sorted(g.levels().items(), key=lambda kv: kv[0].lower()):
+        sources = [p for _layer, folder in level.folders for p in folder.glob("*-00.fbrb")]
+        out.append(MapSource(name, name, sources, note=level.folders[0][0]))
+    return out
+
+
+def _extract_bc2(game: Path, m: MapSource, out: Path, log) -> list[Path]:
+    from . import cli
+
+    code = cli.main(["level", m.id, "--game", str(game), "-o", str(out / f"{m.id}.glb")])
+    if code != 0:
+        raise RuntimeError(f"heat3d-battlefield-maps level exited {code}")
+    return _outputs(out, m)
+
+
+def _bc2_game() -> GameSpec:
+    return GameSpec(key="bc2", label=BC2[0], find=_bc2_finder, subdir=BC2[2], maps=_maps_bc2, extract=_extract_bc2,
+                    existing_outputs=_outputs, output_version="0.11.0", platforms=("windows-x64",))
 
 
 def _stems(m: MapSource) -> re.Pattern:
@@ -359,14 +406,15 @@ SPEC = Spec(
     version=__version__,
     tools={"heat3d-battlefield-maps": "heat3d_ext_battlefield.cli:main"},
     default_tool="heat3d-battlefield-maps",
-    description="Battlefield 6, V, 4, 1, 2142, 2, Vietnam and 1942 levels as 3D levels for the 3DHeat viewer",
+    description="Battlefield 6, V, 4, 1, 2142, 2, Vietnam, 1942 and Bad Company 2 levels as 3D levels for the 3DHeat viewer",
     module="heat3d_ext_battlefield.standalone_spec",
     # Battlefield 4 and 1: 0.9.0, their levels and vehicles textured. Battlefield 6 stays at 0.3.0 so its levels (textured
     # since then) are not all redone; the vehicle packs are rewritten by `models`, whose units record the tool's version
     # (0.10.0 changed the vehicles only: camouflage, normal and roughness maps, variants).
-    # Battlefield V and the Refractor games: 0.11.0, their first; their levels only (no catalogue or vehicle models).
+    # Battlefield V, the Refractor games and Bad Company 2: 0.11.0, their first; their levels only (no catalogue or
+    # vehicle models).
     games=[_game("bf6", _maps_modern, "0.3.0"), _game("bfv", _maps_legacy, "0.11.0", content=False), _game("bf4", _maps_legacy, "0.9.0"),
-           _game("bf1", _maps_legacy, "0.9.0"), *(_refractor_game(k) for k in REFRACTOR)],
+           _game("bf1", _maps_legacy, "0.9.0"), *(_refractor_game(k) for k in REFRACTOR), _bc2_game()],
     checks=_checks,
     min_free_gb=5.0,
     notice="Not affiliated with or endorsed by Electronic Arts or DICE.",

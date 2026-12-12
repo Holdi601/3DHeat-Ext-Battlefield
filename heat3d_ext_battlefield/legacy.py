@@ -43,28 +43,34 @@ in both games the blocks are LZ4 or stored. The signed header's magic ends in
 01 (Battlefield 1) or 03 (Battlefield 4), and in both the tree follows the 556
 bytes in the clear.
 
-Battlefield 3 and Battlefield Hardline (untested)
--------------------------------------------------
-Both are read as Battlefield 4 is: the same `Data/cas.cat`, `Update/<pack>/Data`
-layers and Win32 superbundles, from public format notes, not yet checked
-against either game. What the notes give as different:
+Battlefield 3
+-------------
+The same `Data/cas.cat`, `Update/<pack>/Data` layers and Win32 superbundles
+as Battlefield 4, checked against the game's own files. What differs:
 
-- Battlefield 3's tables (and, where they carry the header, catalogues) are
+- Its tables (and, where they carry the header, catalogues) are
   XOR-obfuscated with the key in their own header, under the magic ending in
   00 or 01 (`frostbite.clear_body` undoes it; `strip_signature` calls it).
   Its `.sb` files are not obfuscated.
-- Battlefield 3's payload blocks are zlib or stored rather than LZ4; the block
-  chain is the same and `decompress_payload` reads both.
-- Battlefield 3's catalogue is the first form below (sixteen `Nyan` bytes,
-  32-byte records).
-- Battlefield 3's expansion packs and patch may keep their levels in
-  superbundles that are not in cas mode, read here as Battlefield 4's
-  expansions are (a patch's edits to such a bundle are not applied).
+- Its payload blocks are zlib (method word 0) or stored; the block chain is
+  the same and `decompress_payload` reads both. A payload that does not
+  shrink is stored with no block header at all: its stored size is its size
+  (`payload`).
+- Its catalogue is the first form below (sixteen `Nyan` bytes, 32-byte
+  records).
+- Its expansion packs keep their levels in superbundles that are not in cas
+  mode, in a form of their own (`read_flat_bundle`; a patch's edits to such a
+  bundle are not applied).
+
+Battlefield Hardline (untested)
+-------------------------------
+Read as Battlefield 4 is, from public format notes, not yet checked against
+the game.
 
 The game is told by `games.identify` (the executable, then the folder's name,
-then `layout.toc`'s magic); `generation` is "bf3", "bfh" or "bf4", and the
-mesh, texture and terrain readers take Battlefield 4's layouts for the other
-two (see their tables).
+then `layout.toc`'s magic); `generation` is "bf3", "bfh" or "bf4". The mesh,
+texture and terrain readers have Battlefield 3's own layouts and take
+Battlefield 4's for Hardline (see their tables).
 """
 
 from __future__ import annotations
@@ -85,7 +91,7 @@ NYAN = b"Nyan" * 4
 #: Game generations this module reads, by what the install holds.
 BF4 = "bf4"
 BF1 = "bf1"
-#: Read with Battlefield 4's readers; untested (see "Battlefield 3 and Battlefield Hardline").
+#: Battlefield 3 (see "Battlefield 3"); Hardline, read with Battlefield 4's readers, untested.
 BF3 = "bf3"
 BFH = "bfh"
 
@@ -358,6 +364,8 @@ class LegacyEntry:
     bundle: str = ""
     #: For a bundle stored whole in its superbundle: the file and byte range.
     span: tuple | None = None
+    #: The span holds the bytes as they are, not a chain of blocks (Battlefield 3's flat bundles).
+    raw: bool = False
 
 
 @dataclass
@@ -585,17 +593,30 @@ class LegacyInstall:
         """
         A chunk from any superbundle of the install, newest layer first: a
         level's meshes can keep their buffers in another level's or a shared
-        superbundle's bundles. The index is built on the first call.
+        superbundle's bundles, or in the chunks a table lists outside its
+        bundles (Battlefield 3's `Chunks0.toc`, `Xp<n>Chunks.toc`: by SHA-1 in
+        cas mode, else by offset and size in its `.sb`). The index is built on
+        the first call.
         """
         if self._all_chunks is None:
             self._all_chunks = {}
             for layer in self.layers:
                 for toc in sorted(layer.glob("Win32/**/*.toc")):
                     sb = toc.with_suffix(".sb")
-                    if not sb.is_file():
-                        continue
                     try:
                         tree = read_toc(toc)
+                        for item in tree.get("chunks") or []:
+                            listed = item.get("id")
+                            if not isinstance(listed, bytes):
+                                continue
+                            if tree.get("cas"):
+                                self._all_chunks.setdefault(listed, self._entry(item, ""))
+                            elif sb.is_file():
+                                start = int(item["offset"])
+                                self._all_chunks.setdefault(listed, LegacyEntry(
+                                    "chunk:" + listed.hex(), None, span=(sb, start, start + int(item["size"]))))
+                        if not sb.is_file():
+                            continue
                         if tree.get("cas"):
                             data = sb.read_bytes()
                             for bundle in tree.get("bundles") or []:
@@ -624,7 +645,11 @@ class LegacyInstall:
             path, start, end = entry.span
             with open(path, "rb") as handle:
                 handle.seek(start)
-                return decompress_payload(handle.read(end - start))
+                data = handle.read(end - start)
+            # Battlefield 3 keeps a chunk that does not shrink as it is: then its bytes are no chain of blocks.
+            if entry.raw or (self.generation == BF3 and entry.name.startswith("chunk:") and not _is_chain(data)):
+                return data
+            return decompress_payload(data)
         store = self.store
         if entry.patch_type == 2 and entry.base_sha1 and entry.delta_sha1:
             raw = apply_delta(store.raw(entry.base_sha1), store.raw(entry.delta_sha1))
@@ -633,6 +658,10 @@ class LegacyInstall:
             raw = apply_delta(store.raw(base), store.raw(delta))
         else:
             raw = store.raw(entry.sha1)
+        # Battlefield 3 stores a payload that does not shrink as it is, without block headers: its stored size is
+        # its size. A block-compressed payload is never exactly that long (each block adds its 8-byte header).
+        if self.generation == "bf3" and entry.original and len(raw) == entry.original:
+            return raw
         return decompress_payload(raw)
 
 
@@ -669,6 +698,20 @@ def chain_end(data: bytes, at: int, size: int) -> int:
     return at
 
 
+def _is_chain(data: bytes, original: int = 0) -> bool:
+    """Whether bytes are exactly a chain of blocks (Battlefield 3's: two big-endian words, size and stored size)."""
+    at = got = 0
+    while at < len(data):
+        if at + 8 > len(data):
+            return False
+        size, stored = struct.unpack_from(">II", data, at)
+        if not 0 < size <= 0x10000 or stored > 0x10000:
+            return False
+        at += 8 + stored
+        got += size
+    return at == len(data) and (not original or got == original)
+
+
 def read_flat_bundle(path: Path, at: int, bundle: str = "") -> list[LegacyEntry]:
     """
     The entries of a bundle stored whole in a superbundle that is not in cas
@@ -677,6 +720,15 @@ def read_flat_bundle(path: Path, at: int, bundle: str = "") -> list[LegacyEntry]
     offset, original size), the res types, metadata and ids, the chunk
     entries (GUID, logical offset, logical size), and after the header every
     payload - ebx, then res, then chunks - each a chain of blocks.
+
+    Battlefield 3's form (told by where the header's tables end): ebx and res
+    entries of three words (name offset, stored size, original size), no res
+    ids, chunk entries of 28 bytes (GUID, its first three fields big-endian,
+    then three words: the stored bytes are the second minus the first, the
+    third is the logical offset), and
+    every payload starting on sixteen bytes from the bundle's start; one
+    whose stored size is its original size, or a chunk that is not a chain of
+    blocks, is stored as it is.
 
     Ebx entries come back with `res_type` -1; chunks named `chunk:<guid>`.
     """
@@ -687,27 +739,44 @@ def read_flat_bundle(path: Path, at: int, bundle: str = "") -> list[LegacyEntry]
         handle.seek(at)
         sb = handle.read(size + 4)
     head = 4
-    total, n_ebx, n_res, n_chunks, names, _meta, _meta_size = struct.unpack_from(">7I", sb, head + 4)
+    total, n_ebx, n_res, n_chunks, names, meta, meta_size = struct.unpack_from(">7I", sb, head + 4)
     p = head + 32 + 20 * total
+    tables_end = 32 + 20 * total + 12 * (n_ebx + n_res) + 20 * n_res + 28 * n_chunks
+    bf3 = tables_end == (meta if meta_size else names)
     entries: list[LegacyEntry] = []
+    stored: list[int] = []
 
     def name(offset: int) -> str:
         start = head + names + offset
         return sb[start : sb.index(b"\x00", start)].decode("utf-8", "replace").lower()
 
     for i in range(n_ebx + n_res):
-        offset, original = struct.unpack_from(">II", sb, p)
+        if bf3:
+            offset, kept, original = struct.unpack_from(">III", sb, p)
+            stored.append(kept)
+            p += 12
+        else:
+            offset, original = struct.unpack_from(">II", sb, p)
+            p += 8
         entries.append(LegacyEntry(name(offset), None, original=original, res_type=-1 if i < n_ebx else 0, bundle=bundle))
-        p += 8
     for entry in entries[n_ebx:]:
         entry.res_type = struct.unpack_from(">I", sb, p)[0]
         p += 4
     for entry in entries[n_ebx:]:
         entry.res_meta = sb[p : p + 16]
         p += 16
-    p += 8 * n_res
+    if not bf3:
+        p += 8 * n_res
     for _ in range(n_chunks):
         guid = sb[p : p + 16]
+        if bf3:
+            # The GUID's first three fields are big-endian here, little-endian where meshes and textures name it.
+            guid = guid[3::-1] + guid[5:3:-1] + guid[7:5:-1] + guid[8:]
+            first, last, logical_offset = struct.unpack_from(">III", sb, p + 16)
+            stored.append(last - first)
+            entries.append(LegacyEntry("chunk:" + guid.hex(), None, logical_offset=logical_offset, bundle=bundle))
+            p += 28
+            continue
         logical_offset, logical_size = struct.unpack_from(">II", sb, p + 16)
         entries.append(LegacyEntry("chunk:" + guid.hex(), None, original=logical_size,
                                    logical_offset=logical_offset, logical_size=logical_size, bundle=bundle))
@@ -715,6 +784,17 @@ def read_flat_bundle(path: Path, at: int, bundle: str = "") -> list[LegacyEntry]
     # The payloads follow the header; their extent is found by walking them.
     with open(path, "rb") as handle:
         cursor = at + head + size
+        if bf3:
+            for entry, kept in zip(entries, stored):
+                cursor = at + -(-(cursor - at) // 16) * 16
+                entry.span = (path, cursor, cursor + kept)
+                if entry.name.startswith("chunk:"):
+                    handle.seek(cursor)
+                    entry.raw = not _is_chain(handle.read(kept))
+                else:
+                    entry.raw = kept == entry.original
+                cursor += kept
+            return entries
         for entry in entries:
             if entry.original == 0:
                 entry.span = (path, cursor, cursor)
@@ -723,8 +803,8 @@ def read_flat_bundle(path: Path, at: int, bundle: str = "") -> list[LegacyEntry]
             got = 0
             start = cursor
             while got < entry.original:
-                block, _method, stored = struct.unpack(">IHH", handle.read(8))
-                cursor += 8 + (stored or block)
+                block, _method, stored_bytes = struct.unpack(">IHH", handle.read(8))
+                cursor += 8 + (stored_bytes or block)
                 handle.seek(cursor)
                 got += block
             entry.span = (path, start, cursor)

@@ -2,20 +2,31 @@
 Battlefield: Bad Company 2 (Frostbite 1.5): its `.fbrb` archives, its binary
 DBX partitions, and a level built from them.
 
-Untested: everything here was written from public format notes - the format
-documentation published with the BC2_Blender importer (`docs/formats`: fbrb,
-terrain-and-dbx, levels-and-maps, meshes), read as documentation - and is
-not yet checked against the game. The tests run on files built to the same
-notes. Where the notes stop, the level says what it could not read rather
-than guessing.
+Written from public format notes - the format documentation published with
+the BC2_Blender importer (`docs/formats`: fbrb, terrain-and-dbx,
+levels-and-maps, meshes), read as documentation - and checked against the
+game's own files; where the game differs from the notes, the layout below is
+the game's. `tools/probe_bc2_ground.py` checks placement against the terrain.
 
 The install
 -----------
-The game's folder holds `Levels/<level>/level-00.fbrb` (the level's
-partitions and meshes) and `terrain-00.fbrb` (its heightfields) for each
-level, and `Levels/mp_common/level-00.fbrb` (`sp_common` for the campaign)
-with the blueprints and meshes the levels share. A level is a folder with a
-`level-00.fbrb`; the common folders are not levels.
+Level folders sit in two layers, the newer first: `Package/levels/<level>`
+(patches and the levels added later: the Bad Company 1 maps, Vietnam and
+more modes) and `Dist/win32/levels/<level>`. A folder holds `level-00.fbrb`
+(partitions and meshes), `terrain-00.fbrb` (heightfields), `ingame-00` and
+`loader-00` (menus, loading screens). A level is a folder whose `level-00`
+holds `Levels/<Name>.dbx` - `Name` in the game's spelling (`MP_001`,
+`BC1_Oasis_CQ`, `NAM_MP_002CQ`); `*_common` folders (`mp_common`,
+`mp2_common`, `nam_common`, `sp_common`) hold what levels share, and `SP_`
+levels are the campaign.
+
+A level lists far more entries than it holds: an entry with flags 0 is not
+in that archive (the notes call it deleted). Its content is live in a
+common folder or, for a mode added later, in its map's base level
+(`mp_001sdm` reads `mp_001`'s). `Bc2Install.archives` orders the archives a
+name is looked up in: the level's own folder (newest layer first), the
+common folders (the one sharing the level's prefix first), then every other
+level folder, the most alike first.
 
 FbRB archives
 -------------
@@ -28,19 +39,20 @@ All integers big-endian::
 
 The metadata, decompressed::
 
-    u32             a version-like word (2 in the archives the notes saw)
+    u32             2
     u32             the string table's length, then the strings, NUL-ended
     u32             entry count, then 24 bytes an entry:
-                    path (string offset), flags, offset into the
-                    decompressed payload, size, a second size (equal to the
-                    first where the notes saw it), type (string offset)
+                    path (string offset), flags (0x10000 live, 0 not here),
+                    offset into the decompressed payload, size, a second
+                    size (equal to the first), type (string offset:
+                    `<non-resource>` for a `.dbx`, else the resource type)
     u8              1 when the payload is gzip-compressed
     u32             the payload's decompressed size
 
-An entry with flags 0 is deleted. A compressed payload is not random
-access: `FbrbArchive.read_many` inflates it once for a batch of entries.
-The notes saw one archive whose payload was declared 64 bytes shorter than
-its last entry's end; up to max(1 MiB, size / 1000) of that is accepted.
+A compressed payload is not random access: `FbrbArchive.read_many` inflates
+it once for a batch of entries. The notes saw one archive whose payload was
+declared 64 bytes shorter than its last entry's end; up to max(1 MiB, size /
+1000) of that is accepted.
 
 Binary DBX
 ----------
@@ -63,57 +75,78 @@ of LEB128 string indices, and its value:
                     close are its children
     0x2             a LEB128 string index (0: no value)
     0x7             LEB128 count, LEB128 width (2, 4 or 8), then the values
-    other           a marker byte and one value byte - the notes' fallback,
-                    whose real type is not known (`DbxElement.guessed`)
+                    (numbers of every kind: floats, integers, enumerations,
+                    stored the same way; the field says which)
+    other           a marker byte and one value byte (booleans in the
+                    game's partitions; `DbxElement.guessed`)
 
-The document is one `partition` container of `instance` elements (`guid`,
-`type` attributes) holding `field`, `array`, `item` and `complex` elements,
-told apart by their `name` attribute. References are `ref` attributes; this
-reader takes `<partition path>/<instance GUID>` as an external one and a
-bare GUID as one inside the partition (the notes name the attribute and the
-path/GUID pair, not its spelling).
+The document is one `partition` container (`guid`, `primaryInstance`) of
+`instance` elements (`guid`, `type`) holding `field`, `array`, `item` and
+`complex` elements, told apart by their `name` attribute. References are
+`ref` attributes: `<partition path>/<instance GUID>` in lower case for
+another partition, a bare GUID for one in the same partition, `null` for
+none.
 
 What a level places
 -------------------
-From the level's `Levels/<level>` partition, its primary `LevelData`'s
-`Objects`:
+From the level's `Levels/<Name>` partition, its primary `LevelData`'s
+`Objects`, followed through `ReferencedObject`, a blueprint's `Object` and
+`Objects`, and the `ObjectSets` a reference turns on (GUIDs of `ObjectSet`s
+in the blueprint's partition; their `Components` are more objects). Every
+entity's `Transform` (sixteen numbers: right, up, forward and translation as
+rows, the fourth number of each uninitialised) is applied in turn; an entity
+with a `Mesh` (`StaticModelEntityData`, `RigidMeshEntityData`, ...) places
+that mesh. `AmbientModelEntityData` (models flying a path), meshes under
+`fx/` and effect cards (smoke pillars, distant fires) are left out.
 
-- `Entity.ReferenceObjectData`: `Transform` (sixteen numbers: right, up,
-  forward and translation, four each, the fourth of each unused) and
-  `ReferencedObject`, a blueprint whose `Object` is the entity; an entity
-  with a `Mesh` places that mesh, one with `Objects` is followed in turn;
-- the four model groups (`Forest`, `Middlegrowth`, `RigidModelGroup` and
-  `StaticModelGroupEntityData`): each member's `SpawnDatas` (in order, member
-  after member) pair with the `Transforms`, `Assets` and `Enums` arrays of
-  the Havok partition their `PhysicsData` names. The notes give the pairing
-  and that each spawn's `Enumeration` equals the Havok `Enums` entry, which
-  is checked; how a group transform's sixteen numbers are laid out they do
-  not give, and the ones read as above are used only when there are exactly
-  sixteen per spawn and the enumerations agree, else the group is reported.
+The four model groups (`Forest`, `Middlegrowth`, `RigidModelGroup` and
+`StaticModelGroupEntityData`): `MemberDatas` items name member instances in
+the level partition, each with `SpawnDatas` (one `Enumeration` a copy) and a
+`MeshEntityType` whose `Mesh` is the member's. `PhysicsData` names a
+`PhysicsEntityData` whose `Asset` names a `HavokAsset` stub whose `Name` is
+the partition (`Levels/MP_001/StaticModelGroupEntity_HavokAsset`) holding the
+`Transforms` (sixteen numbers a copy, laid out as above) and `Enums`; the
+spawns, member after member, pair with them in order, and each spawn's
+`Enumeration` equals its `Enums` entry (checked: a group that disagrees is
+reported, not placed).
 
-A mesh is drawn from its `MeshData` resource, found by name as the notes
-find it: `<mesh>_lod<n>_data`, the finest that fits the budget.
+A mesh is drawn from its `MeshData` resource, found by name:
+`<mesh partition>_lod<n>_data`, the finest that fits the budget.
 
-MeshData (PC, little-endian): mesh type (u32), u16, subset count (u8), then
-each subset: a NUL-ended name, primitive and vertex counts, first index, the
-vertex offset in bytes, stride, primitive type (3 a triangle list, 5 a
-strip), two counts and the bone palette (u16 each). Then data the notes do
-not lay out, then the vertex and index buffer sizes and the index format (0
-16-bit, 1 32-bit) as three u32 immediately before the two buffers, found as
-the notes find them: the three that make the buffers end the resource. The
-position is the first field of a vertex, three floats or three halves; which
-is chosen per stride for the whole resource, as the decoding whose triangles
-are small against the mesh's size (the notes score plausibility in the same
-spirit). Subsets named `ZOnly` are depth-only and skipped.
+MeshData (PC, little-endian): mesh type (u32: 0 rigid, 2 composite), u16,
+subset count (u8), then each subset: a NUL-ended name, primitive and vertex
+counts, first index, the vertex offset in bytes, stride, primitive type (3 a
+triangle list, 5 a strip), two counts and the bone palette (u16 each). A
+subset may index past its own vertex count into the vertices of the range it
+starts (subsets of a composite mesh share theirs). Then data not laid out
+here, then the vertex and index buffer sizes and the index format (0 16-bit,
+1 32-bit) as three u32 immediately before the two buffers, found as the
+notes find them: the three that make the buffers end the resource. The
+position is the first field of a vertex: four halves (x, y, z and +1 or -1)
+in the game's meshes with compressed positions, else three floats; told
+apart per stride by that fourth half. Subsets named `ZOnly` are depth-only
+and skipped.
+
+Terrain
+-------
+The level's `TerrainEntityData` names its `TerrainData` partition
+(`Terrains/MP_001/MP_001`); its heightfields are the resources
+`<that path>.Heightfield-<nnn>` (in the level's `terrain-00` or a common
+folder's: the Bad Company 1 maps keep theirs in `mp2_common`). The entity's
+transform is not applied (see `terrain_fields`).
 
 TerrainHeightfield (PC, little-endian): bounds (six floats: min x, y, z, max
 x, y, z), the side in samples (u32), five words, one byte, then side x side
-u16 heights from 0x31; x = min x + column * (max x - min x) / side, z
-likewise by row, height = min y + raw * (max y - min y) / 65535. A level has
-one fine central heightfield and coarser ones round it; all are drawn.
+u16 heights from 0x31, row after row along z, each row along x; trailing
+data (coarser copies) is not read. x = min x + column * (max x - min x) /
+side, z likewise by row, height = min y + raw * (max y - min y) / 65535. A
+level has one fine central heightfield (1 m a sample) and, on most levels,
+12 to 48 coarser ones round it; all are drawn.
 
-Not read: textures (the `ITexture` resource), water (`WaterMesh`), terrain
-materials, destruction states. The level's report says which.
+Not read: textures (the vertex layout past the position is the shader's, so
+texture coordinates are not found reliably, and `ITexture` is not
+implemented), water (`WaterMesh`), terrain materials, destruction states.
+The level's report says which.
 """
 
 from __future__ import annotations
@@ -145,7 +178,7 @@ GROUP_TYPES = (
 
 #: Default triangle budget for the placed meshes, as the other Frostbite levels.
 BUDGET = 3_000_000
-#: The finest terrain side drawn, in samples (the notes' central heightfield is 1024).
+#: The finest terrain side drawn, in samples (central heightfields are 1024 or 2048 samples at 1 m).
 GROUND_MAX = 1024
 #: Levels of detail a mesh may have (`_lod0_data` .. `_lod3_data` in the notes).
 LODS = 4
@@ -545,32 +578,25 @@ class Bc2Subset:
 
 
 def _half_or_float(vb: bytes, subsets: list[tuple], stride: int) -> str | None:
-    """Whether positions of this stride are floats or halves: of the decodings that give finite coordinates of a
-    sane size, the one whose triangles are smaller against the mesh's size; floats unless halves are clearly so
-    (a heuristic, as the notes' own scoring is)."""
-    best = None
-    for kind, width in (("<f4", 12), ("<f2", 6)):
-        if stride < width:
-            continue
-        ratios = []
-        for vertex_offset, count, faces in subsets:
-            raw = np.frombuffer(vb, np.uint8, count * stride, vertex_offset).reshape(count, stride)
-            pts = raw[:, :width].copy().view(kind).astype(np.float64)
-            # Not finite, absurdly large, or collapsing distinct vertices onto each other: not positions.
-            if not np.isfinite(pts).all() or np.abs(pts).max(initial=0) > 20_000 or \
-                    len(np.unique(pts, axis=0)) < 0.5 * len(pts):
-                ratios = None
-                break
-            if len(faces):
-                edges = np.linalg.norm(pts[faces[:, 0]] - pts[faces[:, 1]], axis=1)
-                size = np.linalg.norm(pts.max(0) - pts.min(0)) or 1.0
-                ratios.append(float(np.median(edges)) / size)
-        if ratios is None:
-            continue
-        score = float(np.median(ratios)) if ratios else 0.0
-        if best is None or score * 1.5 < best[0]:
-            best = (score, kind)
-    return None if best is None else best[1]
+    """
+    Whether positions of this stride are four halves or three floats. A
+    compressed position is x, y, z and a fourth half of +1 or -1 (bits 0x3C00
+    or 0xBC00) in every vertex, which three floats never give the game's
+    meshes; anything else is floats, if they are finite and of a sane size.
+    """
+    if stride < 8:
+        return None
+    marks, floats_ok = [], stride >= 12
+    for vertex_offset, count, _faces in subsets:
+        raw = np.frombuffer(vb, np.uint8, count * stride, vertex_offset).reshape(count, stride)
+        w = raw[:, 6:8].copy().view("<u2")[:, 0]
+        marks.append(float(np.mean((w & 0x7FFF) == 0x3C00)) if count else 1.0)
+        if floats_ok:
+            pts = raw[:, :12].copy().view("<f4")
+            floats_ok = bool(np.isfinite(pts).all()) and float(np.abs(pts).max(initial=0)) < 100_000
+    if min(marks, default=0.0) >= 0.99:
+        return "<f2"
+    return "<f4" if floats_ok else None
 
 
 def _strip(indices: np.ndarray) -> np.ndarray:
@@ -629,8 +655,6 @@ def read_meshdata(data: bytes, name: str = "mesh") -> list[Bc2Subset]:
     for sub_name, prims, verts, first, voffset, stride, ptype in heads:
         if "zonly" in sub_name.lower() or not prims or not verts:
             continue
-        if stride < 6 or voffset + verts * stride > len(vb):
-            raise UnsupportedFrostbite(f"{name}: subset {sub_name}'s vertices run past the buffer")
         if ptype == 3:
             idx = ib[first : first + 3 * prims]
             if len(idx) != 3 * prims:
@@ -643,9 +667,11 @@ def read_meshdata(data: bytes, name: str = "mesh") -> list[Bc2Subset]:
             faces = _strip(idx)
         else:
             raise UnsupportedFrostbite(f"{name}: subset {sub_name} has primitive type {ptype}")
-        if len(faces) and faces.max() >= verts:
-            raise UnsupportedFrostbite(f"{name}: subset {sub_name} indexes past its {verts} vertices")
-        parsed.append((sub_name, voffset, verts, stride, faces))
+        # Subsets may share their vertices: a later one indexes into the range an earlier one starts.
+        count = max(verts, int(faces.max()) + 1 if len(faces) else 0)
+        if stride < 8 or voffset + count * stride > len(vb):
+            raise UnsupportedFrostbite(f"{name}: subset {sub_name}'s vertices run past the buffer")
+        parsed.append((sub_name, voffset, count, stride, faces))
     out = []
     for stride in sorted({p[3] for p in parsed}):
         group = [p for p in parsed if p[3] == stride]
@@ -653,8 +679,8 @@ def read_meshdata(data: bytes, name: str = "mesh") -> list[Bc2Subset]:
         if kind is None:
             raise UnsupportedFrostbite(f"{name}: positions of stride {stride} decode neither as floats nor halves")
         width = 12 if kind == "<f4" else 6
-        for sub_name, voffset, verts, _s, faces in group:
-            raw = np.frombuffer(vb, np.uint8, verts * stride, voffset).reshape(verts, stride)
+        for sub_name, voffset, count, _s, faces in group:
+            raw = np.frombuffer(vb, np.uint8, count * stride, voffset).reshape(count, stride)
             pts = raw[:, :width].copy().view(kind).astype(np.float32)
             out.append(Bc2Subset(sub_name, pts, faces))
     return out
@@ -715,6 +741,13 @@ def heightfield_mesh(field_: Heightfield, max_side: int = GROUND_MAX) -> tuple[n
 # The install
 
 
+#: Where an install keeps its level folders, newest layer first: the patches
+#: and added levels, then the shipped game.
+LAYERS = (("Package", ("Package", "levels")), ("Dist", ("Dist", "win32", "levels")))
+#: The archives of a level folder that hold scenery and terrain.
+LEVEL_FILES = ("level-00.fbrb", "terrain-00.fbrb")
+
+
 def _child(folder: Path, name: str) -> Path | None:
     """`folder/name`, whatever the case of `name` on disk."""
     direct = folder / name
@@ -729,69 +762,157 @@ def _child(folder: Path, name: str) -> Path | None:
     return None
 
 
-def _levels_folder(root: Path) -> Path | None:
-    levels = _child(root, "Levels")
-    return levels if levels is not None and levels.is_dir() else None
+def _walk(root: Path, parts: tuple[str, ...]) -> Path | None:
+    for part in parts:
+        root = _child(root, part)
+        if root is None or not root.is_dir():
+            return None
+    return root
+
+
+def level_folders(root: str | Path) -> dict[str, list[tuple[str, Path]]]:
+    """Every level folder with a `level-00.fbrb`, by its name in lower case: [(layer, folder)], newest layer first."""
+    found: dict[str, list[tuple[str, Path]]] = {}
+    for layer, parts in LAYERS:
+        levels = _walk(Path(root), parts)
+        try:
+            folders = sorted(levels.iterdir()) if levels is not None else []
+        except OSError:
+            folders = []
+        for p in folders:
+            if p.is_dir() and _child(p, "level-00.fbrb") is not None:
+                found.setdefault(p.name.lower(), []).append((layer, p))
+    return found
 
 
 def is_bc2_install(root: str | Path) -> bool:
-    """Whether `root` holds Bad Company 2's levels: `Levels/<level>/level-00.fbrb`."""
-    levels = _levels_folder(Path(root))
-    if levels is None:
-        return False
-    try:
-        return any(p.is_dir() and _child(p, "level-00.fbrb") is not None for p in levels.iterdir())
-    except OSError:
-        return False
+    """Whether `root` holds Bad Company 2's levels: `Dist/win32/levels/<level>/level-00.fbrb` or `Package/levels/...`."""
+    return bool(level_folders(root))
+
+
+def _shared_prefix(a: str, b: str) -> int:
+    n = 0
+    while n < min(len(a), len(b)) and a[n] == b[n]:
+        n += 1
+    return n
+
+
+@dataclass
+class Bc2Level:
+    #: The game's own spelling (`MP_001`, `BC1_Oasis_CQ`), from its partition's path.
+    name: str
+    #: Its folder's name in lower case.
+    key: str
+    #: [(layer, folder)], newest layer first.
+    folders: list
+
+    @property
+    def campaign(self) -> bool:
+        return self.key.startswith("sp_")
 
 
 class Bc2Install:
-    """A Bad Company 2 install: its levels and the shared archives."""
+    """A Bad Company 2 install: its levels and the archives they are read from."""
 
     generation = GAME_KEY
-    untested = True
+    untested = False
 
     def __init__(self, root: str | Path):
         from .games import GAMES
 
         self.root = Path(root)
-        if not is_bc2_install(self.root):
-            raise UnsupportedFrostbite(f"no Levels\\<level>\\level-00.fbrb in {self.root}: not a Bad Company 2 install")
+        self.folders = level_folders(self.root)
+        if not self.folders:
+            raise UnsupportedFrostbite(
+                f"no Dist\\win32\\levels\\<level>\\level-00.fbrb in {self.root}: not a Bad Company 2 install")
         game = GAMES[GAME_KEY]
         self.title, self.folder = game.title, game.folder
-        self.levels_folder = _levels_folder(self.root)
+        self._levels: dict[str, Bc2Level] | None = None
+        self._archives: dict[Path, FbrbArchive | None] = {}
 
-    def levels(self) -> dict[str, Path]:
-        """Every level, by its folder's name in lower case: a folder with a `level-00.fbrb`, not a `*_common` one."""
-        found = {}
-        for p in sorted(self.levels_folder.iterdir()):
-            if p.is_dir() and not p.name.lower().endswith("_common") and _child(p, "level-00.fbrb") is not None:
-                found[p.name.lower()] = p
-        return found
+    def archive(self, path: Path) -> FbrbArchive | None:
+        """The archive at `path` (its metadata read once), or None when it cannot be read."""
+        if path not in self._archives:
+            try:
+                self._archives[path] = FbrbArchive(path)
+            except (UnsupportedFrostbite, OSError):
+                self._archives[path] = None
+        return self._archives[path]
 
-    def multiplayer_levels(self) -> dict[str, Path]:
-        """The levels not of the campaign (`sp_`)."""
-        return {k: v for k, v in self.levels().items() if not k.startswith("sp_")}
+    def all_levels(self) -> dict[str, Bc2Level]:
+        """
+        Every level, campaign too, by the game's spelling: a folder (not a
+        `*_common` one) whose `level-00.fbrb` holds `Levels/<folder>.dbx`.
+        """
+        if self._levels is None:
+            self._levels = {}
+            for key, folders in sorted(self.folders.items()):
+                if key.endswith("_common"):
+                    continue
+                wanted = f"levels/{key}.dbx"
+                for _layer, folder in folders:
+                    archive = self.archive(_child(folder, "level-00.fbrb"))
+                    entry = next((e for e in archive.files() if _norm(e.path) == wanted), None) if archive else None
+                    if entry is not None:
+                        spelled = entry.path.replace("\\", "/").rsplit("/", 1)[-1].rsplit(".", 1)[0]
+                        self._levels[spelled] = Bc2Level(spelled, key, folders)
+                        break
+        return self._levels
 
-    def archives(self, name: str) -> tuple[list[Path], list[str]]:
-        """The archives a level is read from, level first, and what is missing of the ones it needs."""
-        folder = self.levels().get(name.lower())
-        if folder is None:
-            raise UnsupportedFrostbite(f"no level called {name!r} in {self.levels_folder}; `levels` lists them")
-        found, missing = [], []
-        for file in ("level-00.fbrb", "terrain-00.fbrb"):
-            path = _child(folder, file)
-            (found.append(path) if path is not None else missing.append(f"{folder.name}/{file}"))
-        common = ["mp_common"] if not name.lower().startswith("sp_") else ["sp_common", "mp_common"]
-        for family in common:
-            shared = _child(self.levels_folder, family)
-            path = _child(shared, "level-00.fbrb") if shared is not None else None
-            (found.append(path) if path is not None else missing.append(f"{family}/level-00.fbrb"))
-        return found, missing
+    def levels(self) -> dict[str, Bc2Level]:
+        """The multiplayer levels (not the campaign's `SP_` ones), by the game's spelling."""
+        return {k: v for k, v in self.all_levels().items() if not v.campaign}
+
+    def multiplayer_levels(self) -> dict[str, Bc2Level]:
+        return self.levels()
+
+    def level(self, name: str) -> Bc2Level:
+        levels = self.all_levels()
+        hit = levels.get(name) or next((v for k, v in levels.items() if k.lower() == name.lower()), None)
+        if hit is None:
+            raise UnsupportedFrostbite(f"no level called {name!r} in {self.root}; `levels` lists them")
+        return hit
+
+    def archives(self, level: Bc2Level | str) -> tuple[list[Path], list[str]]:
+        """
+        The archives a level is read from, in the order a name is looked up,
+        and the level's own archives that are missing. Its own folder's
+        `level-00` and `terrain-00` (newest layer first), then the `*_common`
+        folders (those sharing the level's prefix first: `nam_common` for the
+        Vietnam levels), then every other level folder (the most alike first:
+        a mode's level builds on its map's base level).
+        """
+        level = level if isinstance(level, Bc2Level) else self.level(level)
+        own, missing = [], []
+        for file in LEVEL_FILES:
+            paths = [p for p in (_child(folder, file) for _layer, folder in level.folders) if p is not None]
+            own += paths
+            if not paths:
+                missing.append(f"{level.key}/{file}")
+        rank = {layer: i for i, (layer, _parts) in enumerate(LAYERS)}
+
+        def order(key: str) -> list[tuple]:
+            return [(-_shared_prefix(key.split("_", 1)[0], level.key.split("_", 1)[0]) if key.endswith("_common")
+                     else -_shared_prefix(key, level.key), rank[layer], key, folder)
+                    for layer, folder in self.folders[key]]
+
+        common = sorted(t for k in self.folders if k.endswith("_common") for t in order(k))
+        others = sorted(t for k in self.folders if k != level.key and not k.endswith("_common") for t in order(k))
+        rest = []
+        for *_r, folder in common + others:
+            for file in LEVEL_FILES:
+                path = _child(folder, file)
+                if path is not None:
+                    rest.append(path)
+        return own + rest, missing
 
 
 class Bc2Files:
-    """The entries of a level's archives by name (the first archive listing a name wins), read in batches."""
+    """
+    The entries of a level's archives by name, read in batches. The first
+    archive (in the order given) holding a name live wins; an entry with flags
+    0 says the archive does not hold it.
+    """
 
     def __init__(self, archives: list[FbrbArchive]):
         self.archives = archives
@@ -817,6 +938,15 @@ class Bc2Files:
                 return archive, entry
         return None
 
+    def with_prefix(self, prefix: str, kind: str) -> list[tuple[FbrbArchive, FbrbEntry]]:
+        """The entries of type `kind` whose names start with `prefix`, each name once (the first archive's)."""
+        prefix = _norm(prefix)
+        out = {}
+        for key, (archive, entry) in self.by_name.items():
+            if key.startswith(prefix) and entry.type.lower() == kind.lower():
+                out[key] = (archive, entry)
+        return [out[k] for k in sorted(out)]
+
     def read(self, items: list[tuple[FbrbArchive, FbrbEntry]]) -> list[bytes]:
         out: list[bytes | None] = [None] * len(items)
         for archive in self.archives:
@@ -836,7 +966,7 @@ class Bc2Files:
             hit = self.find(key, "dbx")
             if hit is None:
                 self._dbx[key] = None
-                self.unreadable[key] = "not in the level's archives"
+                self.unreadable[key] = "not in the install's level archives"
                 continue
             todo.append(hit)
             keys.append(key)
@@ -865,6 +995,10 @@ class Bc2Placed:
     groups: int = 0
     group_copies: int = 0
     notes: dict[str, int] = field(default_factory=dict)
+    #: Entities that are not scenery (spawns, triggers, sounds, effects), by type.
+    other: dict[str, int] = field(default_factory=dict)
+    #: The level's terrain: (TerrainData partition path, (4, 4) transform), the first found.
+    terrain: tuple[str, np.ndarray] | None = None
 
     def note(self, text: str) -> None:
         self.notes[text] = self.notes.get(text, 0) + 1
@@ -874,9 +1008,17 @@ def _short_type(element: DbxElement) -> str:
     return str(element.attributes.get("type", "")).rsplit(".", 1)[-1]
 
 
+#: Entities with a mesh that are not standing scenery: ambient models fly a path.
+NOT_SCENERY = ("AmbientModelEntityData",)
+#: Meshes that are effect cards outside `fx/`: smoke pillars and distant fires, flat squares up to a kilometre wide.
+EFFECT_CARDS = re.compile(r"smokepillar|bdsmoke|vistasmoke|vista_?fire", re.I)
+
+
 def _resolve(files: Bc2Files, part_path: str, part: DbxPartition, ref: str | None):
-    """(partition path, partition, instance) a reference names, or None (and the partition to fetch first)."""
+    """(partition path, partition, instance) a reference names, or None."""
     path, guid = split_ref(ref)
+    if path is None and guid is None:
+        return None
     if path is None:
         target_path, target = part_path, part
     else:
@@ -885,6 +1027,59 @@ def _resolve(files: Bc2Files, part_path: str, part: DbxPartition, ref: str | Non
             return None
     inst = target.primary if guid is None else target.instances.get(guid)
     return None if inst is None else (target_path, target, inst)
+
+
+def _local(part: DbxPartition, element: DbxElement | None) -> DbxElement | None:
+    """The instance of this partition an element is or names (an inline `complex`, or a bare-GUID reference)."""
+    if element is None:
+        return None
+    if element.children:
+        return element
+    path, guid = split_ref(element.ref)
+    return part.instances.get(guid) if path is None and guid else None
+
+
+def _havok_ref(part: DbxPartition, group: DbxElement) -> tuple[str | None, DbxElement | None]:
+    """
+    Where a model group's Havok asset is: (partition path, None) or (None, the
+    asset instance). `PhysicsData` names a `PhysicsEntityData` in the same
+    partition, whose `Asset` names a `HavokAsset` there whose `Name` is the
+    partition holding the transforms (`Levels/MP_001/StaticModelGroupEntity_HavokAsset`);
+    an `Asset` naming another partition directly is taken as that partition.
+    """
+    physics = group.child("PhysicsData")
+    if physics is None or not physics.ref:
+        return None, None
+    path, guid = split_ref(physics.ref)
+    holder = part.instances.get(guid) if path is None and guid else None
+    if holder is None:
+        return path, None
+    asset = holder.find("Asset")
+    if asset is None or not asset.ref:
+        return None, None
+    path, guid = split_ref(asset.ref)
+    if path is not None:
+        return path, None
+    inst = part.instances.get(guid or "")
+    if inst is None:
+        return None, None
+    if inst.child("Transforms") is not None:
+        return None, inst
+    name = inst.child("Name")
+    return (_norm(name.value) if name is not None and isinstance(name.value, str) else None), None
+
+
+def _follows(part: DbxPartition, inst: DbxElement) -> list[tuple[str, str]]:
+    """(what, reference) of the objects an instance places: its blueprint, its object, its objects."""
+    out = []
+    for name in ("ReferencedObject", "Object"):
+        f = inst.child(name)
+        if f is not None and f.ref and f.ref != "null":
+            out.append((name, f.ref))
+    objects = inst.child("Objects")
+    if objects is not None:
+        out += [("Objects", item.ref) for item in objects.children if item.ref and item.ref != "null"]
+    return out
 
 
 def walk_level(files: Bc2Files, level_path: str) -> Bc2Placed:
@@ -896,30 +1091,27 @@ def walk_level(files: Bc2Files, level_path: str) -> Bc2Placed:
             f"the level partition {level_path} is {files.unreadable.get(_norm(level_path), 'without a primary instance')}"
         )
     # Breadth first, so each round's partitions are read in one pass.
-    frontier = [(level_path, level, level.primary, np.eye(4), 0)]
+    frontier = [(level_path, level, level.primary, np.eye(4), 0, ())]
     while frontier:
         wanted = set()
-        for part_path, part, inst, _m, _d in frontier:
-            for el in inst.walk():
-                p, _g = split_ref(el.ref)
+        for _p, part, inst, _m, _d, _s in frontier:
+            for _what, ref in _follows(part, inst):
+                p, _g = split_ref(ref)
                 if p is not None:
                     wanted.add(p)
-            # A group's Havok partition is named one step further in.
-            physics = inst.child("PhysicsData") if _short_type(inst) in GROUP_TYPES else None
-            if physics is not None and split_ref(physics.ref)[0] is None:
-                local = part.instances.get(split_ref(physics.ref)[1] or "")
-                asset = local.find("Asset") if local is not None else None
-                if asset is not None and split_ref(asset.ref)[0]:
-                    wanted.add(split_ref(asset.ref)[0])
+            if _short_type(inst) in GROUP_TYPES:
+                p, _a = _havok_ref(part, inst)
+                if p is not None:
+                    wanted.add(p)
         files.partitions(sorted(w for w in wanted if _norm(w) not in files._dbx))
         nxt = []
-        for part_path, part, inst, parent, depth in frontier:
-            nxt += _visit(files, placed, part_path, part, inst, parent, depth)
+        for part_path, part, inst, parent, depth, sets in frontier:
+            nxt += _visit(files, placed, part_path, part, inst, parent, depth, sets)
         frontier = nxt
     return placed
 
 
-def _visit(files, placed, part_path, part, inst, parent, depth) -> list:
+def _visit(files, placed, part_path, part, inst, parent, depth, sets=()) -> list:
     out = []
     if depth > DEPTH:
         placed.note("blueprints nested too deep, not followed")
@@ -928,60 +1120,67 @@ def _visit(files, placed, part_path, part, inst, parent, depth) -> list:
     if kind in GROUP_TYPES:
         _group(files, placed, part_path, part, inst, parent)
         return out
-    local = None
-    if kind.endswith("ReferenceObjectData"):
-        local = transform_rows(inst.child("Transform").value if inst.child("Transform") else None)
-        if local is None:
-            placed.note("references without a sixteen-number Transform, left out")
-            return out
+    if kind in NOT_SCENERY:
+        placed.note(f"{kind} (moving, left out)")
+        return out
+    transform = inst.child("Transform")
+    local = transform_rows(transform.value if transform is not None else None)
+    if local is None and kind.endswith("ReferenceObjectData"):
+        placed.note("references without a sixteen-number Transform, left out")
+        return out
     here = parent if local is None else local @ parent
+    if kind.endswith("TerrainEntityData"):
+        asset = inst.child("TerrainAsset")
+        path = split_ref(asset.ref)[0] if asset is not None and asset.ref else None
+        if path is not None and placed.terrain is None:
+            placed.terrain = (path, here)
+        return out
     mesh = inst.child("Mesh")
-    if mesh is not None and mesh.ref:
+    if mesh is not None and mesh.ref and mesh.ref != "null":
         path, _guid = split_ref(mesh.ref)
         if path is None:
             placed.note("meshes named inside their own partition, left out")
         else:
             placed.meshes.setdefault(path, []).append(here)
-    for name in ("ReferencedObject", "Object"):
-        f = inst.child(name)
-        if f is not None and f.ref:
-            hit = _resolve(files, part_path, part, f.ref)
-            if hit is None:
-                placed.note(f"{name} references to partitions not in the archives")
-                continue
-            out.append((hit[0], hit[1], hit[2], here, depth + 1))
-    objects = inst.child("Objects")
-    if objects is not None:
-        for item in objects.children:
-            if not item.ref:
-                continue
-            hit = _resolve(files, part_path, part, item.ref)
-            if hit is None:
-                placed.note("Objects entries naming partitions not in the archives")
-                continue
-            out.append((hit[0], hit[1], hit[2], here, depth + 1))
-    if mesh is None and not out and objects is None and kind and not kind.endswith(("Blueprint", "LevelData")):
-        placed.note(f"{kind} (not scenery this reader places)")
+    # A reference's object sets: GUIDs of `ObjectSet`s in the blueprint's partition, whose components it adds.
+    object_sets = inst.child("ObjectSets")
+    chosen = tuple(split_ref(i.ref)[1] for i in object_sets.children if i.ref and i.ref != "null") \
+        if object_sets is not None else ()
+    for what, ref in _follows(part, inst):
+        hit = _resolve(files, part_path, part, ref)
+        if hit is None:
+            placed.note(f"{what} references to partitions not in the archives")
+            continue
+        out.append((hit[0], hit[1], hit[2], here, depth + 1, chosen if what == "ReferencedObject" else ()))
+    for guid in sets:
+        object_set = part.instances.get(guid or "")
+        components = object_set.child("Components") if object_set is not None else None
+        for item in components.children if components is not None else []:
+            target = _local(part, item)
+            if target is not None:
+                out.append((part_path, part, target, here, depth + 1, ()))
+    if mesh is None and not out and kind and not kind.endswith(("Blueprint", "LevelData")):
+        placed.other[kind] = placed.other.get(kind, 0) + 1
     return out
 
 
-def _numbers_of(element: DbxElement | None) -> np.ndarray | None:
+def _numbers_of(element: DbxElement | None, ints: bool = False) -> np.ndarray | None:
     """An element's numbers: its own array, or its items' (each a number or an array) joined."""
     if element is None:
         return None
     if isinstance(element.value, DbxNumbers):
-        return element.value.floats() if element.name != "Enums" else element.value.ints().astype(np.float64)
+        return element.value.ints().astype(np.float64) if ints else element.value.floats()
     parts = []
     for item in element.children:
         if isinstance(item.value, DbxNumbers):
-            parts.append(item.value.floats() if element.name != "Enums" else item.value.ints().astype(np.float64))
+            parts.append(item.value.ints().astype(np.float64) if ints else item.value.floats())
         elif isinstance(item.value, str):
             try:
                 parts.append(np.array([float(item.value)]))
             except ValueError:
                 return None
         else:
-            sub = _numbers_of(item)
+            sub = _numbers_of(item, ints)
             if sub is None:
                 return None
             parts.append(sub)
@@ -1002,6 +1201,15 @@ def _enumeration(spawn: DbxElement) -> float | None:
     return None
 
 
+def _member_mesh(part: DbxPartition, member: DbxElement) -> str | None:
+    """A group member's mesh partition: its `MeshEntityType`'s `Mesh` (or a `Mesh` of its own)."""
+    entity = _local(part, member.child("MeshEntityType"))
+    mesh = entity.child("Mesh") if entity is not None else None
+    if mesh is None:
+        mesh = member.find("Mesh")
+    return split_ref(mesh.ref)[0] if mesh is not None and mesh.ref and mesh.ref != "null" else None
+
+
 def _group(files: Bc2Files, placed: Bc2Placed, part_path: str, part: DbxPartition, inst: DbxElement,
            parent: np.ndarray) -> None:
     placed.groups += 1
@@ -1011,23 +1219,25 @@ def _group(files: Bc2Files, placed: Bc2Placed, part_path: str, part: DbxPartitio
         placed.note(f"{kind} without MemberDatas, left out")
         return
     spawns: list[tuple[str | None, float | None]] = []
-    for member in members.children:
-        mesh = member.find("Mesh")
-        path = split_ref(mesh.ref)[0] if mesh is not None and mesh.ref else None
-        datas = member.find("SpawnDatas")
+    for item in members.children:
+        member = _local(part, item)
+        if member is None:
+            placed.note(f"{kind}: members not in the level partition, left out")
+            continue
+        path = _member_mesh(part, member)
+        datas = member.child("SpawnDatas")
         for spawn in (datas.children if datas is not None else []):
             spawns.append((path, _enumeration(spawn)))
     placed.group_copies += len(spawns)
-    physics = inst.child("PhysicsData")
-    hit = _resolve(files, part_path, part, physics.ref) if physics is not None and physics.ref else None
-    asset = hit[2].find("Asset") if hit is not None else None
-    havok_path = split_ref(asset.ref)[0] if asset is not None and asset.ref else None
-    havok = files.partition(havok_path) if havok_path else None
-    if havok is None:
-        placed.note(f"{kind}: its Havok partition (PhysicsData -> Asset) is not readable, {len(spawns)} copies left out")
+    havok_path, asset = _havok_ref(part, inst)
+    if asset is None and havok_path:
+        havok = files.partition(havok_path)
+        asset = havok.primary if havok is not None else None
+    if asset is None:
+        placed.note(f"{kind}: its Havok asset (PhysicsData -> Asset) is not readable, {len(spawns)} copies left out")
         return
-    transforms = _numbers_of(havok.root.find("Transforms"))
-    enums = _numbers_of(havok.root.find("Enums"))
+    transforms = _numbers_of(asset.find("Transforms"))
+    enums = _numbers_of(asset.find("Enums"), ints=True)
     n = len(spawns)
     if transforms is None or len(transforms) != 16 * n:
         placed.note(f"{kind}: Havok Transforms are not sixteen numbers a spawn, {n} copies left out")
@@ -1036,13 +1246,15 @@ def _group(files: Bc2Files, placed: Bc2Placed, part_path: str, part: DbxPartitio
     if enums is None or len(enums) != n or any(e is None for e in ours) or not np.array_equal(np.array(ours), enums):
         placed.note(f"{kind}: spawn enumerations do not match the Havok Enums, {n} copies left out")
         return
+    own = transform_rows(inst.child("Transform").value if inst.child("Transform") is not None else None)
+    base = parent if own is None else own @ parent
     rows = transforms.reshape(n, 4, 4).copy()
     rows[:, :, 3] = (0, 0, 0, 1)
     for (path, _e), m in zip(spawns, rows):
         if path is None or not np.isfinite(m).all():
             placed.note(f"{kind}: spawns of members without a mesh, left out")
             continue
-        placed.meshes.setdefault(path, []).append(m @ parent)
+        placed.meshes.setdefault(path, []).append(m @ base)
 
 
 def _mesh_name(base: str, lod: int) -> str:
@@ -1052,7 +1264,7 @@ def _mesh_name(base: str, lod: int) -> str:
 def _load_meshes(files: Bc2Files, bases: list[str], lod: int, report: dict) -> dict[str, list[Bc2Subset]]:
     items, keys = [], []
     for base in bases:
-        hit = files.find(_mesh_name(base, lod))
+        hit = files.find(_mesh_name(base, lod), "MeshData")
         if hit is not None:
             items.append(hit)
             keys.append(base)
@@ -1066,6 +1278,28 @@ def _load_meshes(files: Bc2Files, bases: list[str], lod: int, report: dict) -> d
     return out
 
 
+def terrain_fields(files: Bc2Files, placed: Bc2Placed | None, report: dict) -> list[Heightfield]:
+    """
+    The level's heightfields, finest first: the `<terrain>.Heightfield-<n>`
+    resources of the `TerrainData` its `TerrainEntityData` names (without
+    one: every heightfield of its first archive). They lie in the level's
+    coordinates as they are; the entity's transform (a height offset of 3 to
+    90 m on the levels checked) is not applied, since placed copies stand on
+    the heightfields only without it (`tools/probe_bc2_ground.py`).
+    """
+    if placed is not None and placed.terrain is not None:
+        items = files.with_prefix(f"{placed.terrain[0]}.heightfield-", "TerrainHeightfield")
+    else:
+        items = [(a, e) for a in files.archives[:1] for e in a.files() if e.type.lower() == "terrainheightfield"]
+    fields = []
+    for (_archive, entry), data in zip(items, files.read(items)):
+        try:
+            fields.append(read_heightfield(data, entry.path))
+        except (UnsupportedFrostbite, struct.error, ValueError) as exc:
+            report[f"unread heightfield {entry.path}"] = str(exc)
+    return sorted(fields, key=lambda f: -f.side)
+
+
 def build_bc2_level(install, name: str, textures: int = 0, budget: int = BUDGET, log=print):
     """
     A Bad Company 2 level as a `legacylevel.LegacyLevelModel`: its placed
@@ -1076,20 +1310,18 @@ def build_bc2_level(install, name: str, textures: int = 0, budget: int = BUDGET,
     from .legacylevel import LegacyLevelModel, NOT_SURFACE
 
     game = install if isinstance(install, Bc2Install) else Bc2Install(install)
-    paths, missing = game.archives(name)
-    folder = game.levels()[name.lower()]
-    if not paths or paths[0].parent != folder or paths[0].name.lower() != "level-00.fbrb":
-        raise UnsupportedFrostbite(f"{game.title} level {folder.name}: no level-00.fbrb in {folder}")
+    level = game.level(name)
+    paths, missing = game.archives(level)
     archives = []
     for path in paths:
-        try:
-            archives.append(FbrbArchive(path))
-        except (UnsupportedFrostbite, OSError) as exc:
-            missing.append(f"{path.parent.name}/{path.name} ({exc})")
+        archive = game.archive(path)
+        if archive is not None:
+            archives.append(archive)
+        elif path.parent.name.lower() == level.key:
+            missing.append(f"{level.key}/{path.name} (not readable)")
     files = Bc2Files(archives)
-    model = LegacyLevelModel(folder.name)
+    model = LegacyLevelModel(level.name)
     report = model.report
-    report["note"] = f"{game.title} is untested: read from public format notes only"
     for item in missing:
         report[f"missing {item}"] = "its content is left out"
     if textures:
@@ -1098,7 +1330,7 @@ def build_bc2_level(install, name: str, textures: int = 0, budget: int = BUDGET,
 
     problems = []
     placed = None
-    level_path = f"levels/{folder.name}"
+    level_path = f"levels/{level.name}"
     if files.find(level_path, "dbx") is None:
         problems.append(f"the level archive holds no {level_path}.dbx (the level's own partition)")
     else:
@@ -1109,10 +1341,13 @@ def build_bc2_level(install, name: str, textures: int = 0, budget: int = BUDGET,
     if placed is not None:
         for note, count in sorted(placed.notes.items()):
             report[note] = count
+        if placed.other:
+            report["entities that are not scenery"] = f"{sum(placed.other.values()):,} of {len(placed.other)} kinds"
         if placed.groups:
             report["model groups"] = f"{placed.groups}, {placed.group_copies} copies"
         keep = {b: v for b, v in placed.meshes.items()
-                if not (EFFECTS.search(b) or CINEMATIC.search(b) or LIGHTING.search(b) or NOT_SURFACE.search(b))}
+                if not (EFFECTS.search(b) or CINEMATIC.search(b) or LIGHTING.search(b) or NOT_SURFACE.search(b)
+                        or EFFECT_CARDS.search(b))}
         report["placed meshes"] = len(keep)
         report["placed copies"] = sum(len(v) for v in keep.values())
         chosen: dict[str, tuple[int, list[Bc2Subset]]] = {
@@ -1127,7 +1362,7 @@ def build_bc2_level(install, name: str, textures: int = 0, budget: int = BUDGET,
         for lod in range(1, LODS):
             if sum(cost(b) for b in chosen) <= budget:
                 break
-            coarser = _load_meshes(files, [b for b, (level, _s) in chosen.items() if level == lod - 1], lod, report)
+            coarser = _load_meshes(files, [b for b, (level_, _s) in chosen.items() if level_ == lod - 1], lod, report)
             for base in sorted(chosen, key=cost, reverse=True):
                 if sum(cost(b) for b in chosen) <= budget:
                     break
@@ -1167,20 +1402,12 @@ def build_bc2_level(install, name: str, textures: int = 0, budget: int = BUDGET,
             model.add(part, world, all_faces, np.array(COLOURS.get(part, COLOURS["structure:props"]), np.float32))
         if dropped:
             report["left out for the budget"] = dropped
-        coarse = sum(1 for level, _s in chosen.values() if level)
+        coarse = sum(1 for level_, _s in chosen.values() if level_)
         if coarse:
             report["meshes at a coarser level of detail"] = coarse
     # Terrain.
-    fields = []
-    for archive in archives:
-        heights = [e for e in archive.files() if "heightfield" in e.type.lower()]
-        for entry, data in zip(heights, archive.read_many(heights)):
-            try:
-                fields.append(read_heightfield(data, entry.path))
-            except (UnsupportedFrostbite, struct.error, ValueError) as exc:
-                report[f"unread heightfield {entry.path}"] = str(exc)
+    fields = terrain_fields(files, placed, report)
     if fields:
-        fields.sort(key=lambda f: -f.side)
         for f in fields:
             points, faces = heightfield_mesh(f)
             model.add("ground:terrain", points, faces, np.array(COLOURS["ground:terrain"], np.float32))
@@ -1194,7 +1421,7 @@ def build_bc2_level(install, name: str, textures: int = 0, budget: int = BUDGET,
         report["partitions not read"] = len(files.unreadable)
     if not model.parts:
         raise UnsupportedFrostbite(
-            f"{game.title} level {folder.name} (untested): nothing could be read - " + "; ".join(problems + [
+            f"{game.title} level {level.name}: nothing could be read - " + "; ".join(problems + [
                 f"missing {m}" for m in missing])
         )
     report["triangles"] = model.triangles()

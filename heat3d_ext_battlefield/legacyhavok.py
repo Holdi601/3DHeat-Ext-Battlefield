@@ -33,6 +33,14 @@ The records
   rotation columns and a translation (vec4 each), a scale, then the shape.
   The records are the group's copies in member order: their number equals
   the group's copy count.
+- Battlefield 3 (Havok 2010.2, `hkpExtendedMeshShape`, 32-bit pointers): no
+  static compound shape; the group's collision is an extended mesh shape
+  whose shape subparts are the copies. The object is 0xF0 bytes, its
+  triangle subparts' count at +0xBC and its shape subparts' at +0xC8; the
+  shape subparts follow it, 64 bytes each: the subpart type (1) in the first
+  byte, the user word at +0x10 (the copy's first physics part index), the
+  child shapes' array at +0x14, a rotation quaternion at +0x20 and a
+  translation at +0x30. No scale. A copy without collision has no subpart.
 """
 
 from __future__ import annotations
@@ -142,6 +150,35 @@ def _records(data: bytes, start: int, count: int, stride: int, kind: str) -> tup
     return out, None
 
 
+#: Battlefield 3's extended mesh shape (32-bit): object size, subpart counts, subpart record size.
+EMS_SIZE, EMS_TRIANGLES, EMS_SHAPES, SUBPART = 0xF0, 0xBC, 0xC8, 64
+
+
+def _shape_subparts(data: bytes, at: int) -> CompoundInstances | None:
+    """The shape subparts after a 32-bit `hkpExtendedMeshShape` at `at`, as copies with their physics part index."""
+    if at + EMS_SIZE > len(data):
+        return None
+    triangles, = struct.unpack_from("<I", data, at + EMS_TRIANGLES)
+    count, = struct.unpack_from("<I", data, at + EMS_SHAPES)
+    if not 0 < count < 1 << 24:
+        return None
+    for start in range(at + EMS_SIZE, min(len(data), at + EMS_SIZE + 4096 + 128 * triangles), 16):
+        if start + count * SUBPART > len(data):
+            return None
+        raw = np.frombuffer(data, "<f4", count * SUBPART // 4, start).reshape(count, SUBPART // 4).astype(np.float64)
+        kinds = np.frombuffer(data, np.uint8, count * SUBPART, start)[::SUBPART]
+        q = raw[:, 8:12]
+        if (kinds != 1).any() or not np.allclose(np.linalg.norm(q, axis=1), 1, atol=1e-2):
+            continue
+        out = np.zeros((count, 4, 4))
+        out[:, :3, :3] = _quat_rows(q)
+        out[:, 3, :3] = raw[:, 12:15]
+        out[:, 3, 3] = 1
+        user = np.frombuffer(data, "<u4", count * SUBPART // 4, start).reshape(count, SUBPART // 4)[:, 4]
+        return CompoundInstances(out, user.astype(np.int64))
+    return None
+
+
 def compounds(res: bytes, name: str = "physics") -> list[CompoundInstances]:
     """Every static compound shape's instances in a HavokPhysicsData resource, largest first."""
     packs = [m.start() for m in re.finditer(re.escape(MAGIC), res)]
@@ -150,8 +187,13 @@ def compounds(res: bytes, name: str = "physics") -> list[CompoundInstances]:
     # The 32-bit packfile where there is one: the same content, smaller records.
     found = sorted((_objects(res, at) for at in packs), key=lambda o: o[0] != 4)
     for pointer, base, objects in found:
-        out = []
+        out, extended = [], []
         for offset, cls in objects:
+            if cls == "hkpExtendedMeshShape" and pointer == 4:
+                got = _shape_subparts(res, base + offset)
+                if got is not None:
+                    extended.append(got)
+                continue
             if not cls.endswith("StaticCompoundShape"):
                 continue
             n = _first_array(res, base + offset, pointer)
@@ -166,6 +208,8 @@ def compounds(res: bytes, name: str = "physics") -> list[CompoundInstances]:
                     parts = (user & 0xFFFFFF).astype(np.int64) if user is not None else None
                     out.append(CompoundInstances(transforms, parts))
                     break
+        # Battlefield 3's form, where there is no static compound shape.
+        out = out or extended
         if out:
             return sorted(out, key=lambda c: -len(c.transforms))
     raise UnsupportedFrostbite(f"{name}: no static compound shape with readable instances")

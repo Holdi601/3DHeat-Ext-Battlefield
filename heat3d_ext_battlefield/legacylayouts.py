@@ -394,7 +394,7 @@ class Walker:
         root = self.world.partition(level_root(self.world))
         if root is None or not root.instances:
             raise UnsupportedFrostbite("the level partition does not read")
-        ctx = Context(root, root.instances[0], None, None, IDENTITY, "level")
+        ctx = Context(root, root.primary, None, None, IDENTITY, "level")
         self._walk_blueprint(ctx, mode, out, 0)
         self._resolve(out)
         return out
@@ -445,7 +445,7 @@ class Walker:
                 if sub is None or not sub.instances or sub.guid == ctx.part.guid:
                     continue
                 own = _matrix(obj.get("BlueprintTransform"))
-                child = Context(sub, sub.instances[0], ctx, key, (own if own is not None else IDENTITY) @ m,
+                child = Context(sub, sub.primary, ctx, key, (own if own is not None else IDENTITY) @ m,
                                 obj["BundleName"].rsplit("/", 1)[-1])
                 ctx.children[key] = child
                 self._walk_blueprint(child, mode, out, depth + 1)
