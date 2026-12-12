@@ -44,13 +44,23 @@ from .frostbite import UnsupportedFrostbite
 from .frostbitematerial import TextureInfo, decode_texture
 
 #: The texture res type in both games' bundles.
-TEXTURE_RES = {"bf4": 0x5C4954A6, "bf1": 0x6BDE20BA}
+TEXTURE_RES = {"bf4": 0x5C4954A6, "bf1": 0x6BDE20BA, "bfv": 0x6BDE20BA}
 
 #: Pixel formats as `frostbitematerial.BC_FORMATS` numbers them (the later games' numbering).
 FORMATS = {
     "bf4": {0: 57, 3: 61, 4: 62, 20: 55},
     "bf1": {54: 55, 55: 55, 56: 56, 57: 57, 60: 60, 61: 61, 62: 62, 66: 66, 67: 67},
 }
+#: Battlefield V numbers its formats as Battlefield 1 does.
+FORMATS["bfv"] = FORMATS["bf1"]
+#: Battlefield 3 and Hardline (untested): the public notes on Battlefield 3's
+#: texture res give the same type hash (0x5C4954A6) and the older numbering
+#: with BC1 0, BC3 3 and BC4 4 as Battlefield 4's; Hardline's are taken from
+#: Battlefield 4 with no note to go on. Battlefield 3's header offsets are not
+#: pinned by the notes either: Battlefield 4's are used, unverified, so colour
+#: maps (`--textures`) are the first thing to check once the game is installed.
+TEXTURE_RES["bf3"] = TEXTURE_RES["bfh"] = TEXTURE_RES["bf4"]
+FORMATS["bf3"] = FORMATS["bfh"] = FORMATS["bf4"]
 
 #: Texture parameters that are a surface's colour map, best first.
 COLOUR_PARAMS = ("diffuse", "cs_texture", "basecolor", "color", "colour", "albedo", "colormap", "colourmap")
@@ -66,10 +76,14 @@ def read_header(res: bytes, generation: str, name: str = "texture") -> TextureIn
     if len(res) < 104:
         raise UnsupportedFrostbite(f"{name}: too short for a texture header")
     kind, fmt = struct.unpack_from("<II", res, 8)
-    width, height = struct.unpack_from("<HH", res, 18)
-    mips = res[26]
-    sizes = struct.unpack_from("<15I", res, 44)[: max(1, min(mips, 15))]
-    return TextureInfo(name, kind, FORMATS[generation].get(fmt, 0), width, height, mips, res[28:44], sizes)
+    # Battlefield V's header (136 bytes) has four more bytes before the size: width at 22, mips at 30, the chunk
+    # at 32, the mip sizes at 48.
+    shift = 4 if generation == "bfv" else 0
+    width, height = struct.unpack_from("<HH", res, 18 + shift)
+    mips = res[26 + shift]
+    sizes = struct.unpack_from("<15I", res, 44 + shift)[: max(1, min(mips, 15))]
+    return TextureInfo(name, kind, FORMATS[generation].get(fmt, 0), width, height, mips,
+                       res[28 + shift : 44 + shift], sizes)
 
 
 @dataclass

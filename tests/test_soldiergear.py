@@ -79,7 +79,8 @@ def test_content_entries_and_their_files(tmp_path):
     out.mkdir(parents=True)
     (out / "catalog.json").write_text("{}", encoding="utf-8")
     assert ss._outputs(out, cat) == [out / "catalog.json"]
-    for g in ss.SPEC.games:
+    # Battlefield 6, 4 and 1 carry the catalogue and the vehicle models; Battlefield V and the Refractor games none.
+    for g in (g for g in ss.SPEC.games if g.key in ("bf6", "bf4", "bf1")):
         assert g.contents is ss._contents and g.catalog_items is ss._catalog_items and g.extract_content
 
 

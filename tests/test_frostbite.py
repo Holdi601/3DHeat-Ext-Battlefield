@@ -31,8 +31,8 @@ import pytest
 
 from heat3d_ext_battlefield.frostbite import (
     MAGIC_OBFUSCATED,
-    MAGIC_PLAIN,
     MAGIC_SIGNED,
+    MAGIC_SIGNED_CLEAR,
     SIGNED_HEADER,
     UnsupportedFrostbite,
     asset_ids,
@@ -162,7 +162,7 @@ class TestPackages:
 
 def test_signed_header_is_not_encryption():
     """
-    A signed table is plain after 556 bytes; only the third form is obfuscated.
+    A signed table is plain after 556 bytes; only the obfuscated form is XORed.
 
     Worth pinning as its own test because the high-entropy bytes after the magic
     look exactly like ciphertext, and calling the whole file encrypted would have
@@ -171,12 +171,12 @@ def test_signed_header_is_not_encryption():
     assert read_header(struct.pack("<I", MAGIC_SIGNED) + bytes(600)).payload_offset == (
         SIGNED_HEADER
     )
-    assert read_header(struct.pack("<I", MAGIC_PLAIN) + bytes(600)).payload_offset == 0
+    assert read_header(struct.pack("<I", MAGIC_SIGNED_CLEAR) + bytes(600)).payload_offset == SIGNED_HEADER
 
 
-def test_obfuscated_form_is_declined_rather_than_guessed():
-    with pytest.raises(UnsupportedFrostbite, match="obfuscated"):
-        read_header(struct.pack("<I", MAGIC_OBFUSCATED) + bytes(600))
+def test_obfuscated_form_is_named():
+    """Its body is XORed (`test_frostbite_untested` round-trips it); the header says so."""
+    assert read_header(struct.pack("<I", MAGIC_OBFUSCATED) + bytes(600)).kind == "obfuscated"
 
 
 def test_rejects_a_file_that_is_not_a_table():

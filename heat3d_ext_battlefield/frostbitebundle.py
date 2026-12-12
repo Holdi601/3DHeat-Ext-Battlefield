@@ -46,6 +46,19 @@ entries of the bundle are then the ebx, the res and the chunks, in that order �
 which is the check that the manifest was read right: the count matches on every
 bundle of every level.
 
+Battlefield 2042 (untested)
+---------------------------
+`games.identify` names a folder Battlefield 2042 by its executable or its
+name, and it is read along this path. From public notes, not yet checked
+against the game: its level tables are this binary form with inline bundles,
+its partitions the RIFF form `frostbiteebx` reads, and its payload blocks
+Oodle-compressed (an Oodle library is needed, as for Battlefield 6; see
+`heat3d_gamefiles.oodle`). The section table and bundle records are checked
+as they are read, so a difference is refused, not misread. What is certain to
+differ: `frostbitelevel` knows a static model group by Battlefield 6's type
+GUIDs and signatures, which another game's partitions do not carry, so a 2042
+level is expected to stop with "nothing was placed" until its own are pinned.
+
 Resource types are hashes. The ones this package uses were matched to their
 names in the manifests — every resource of type 0x49B156D4 is called `..._mesh`,
 every one of 0x22FE8AC8 `....streamingtree_win32` — and agree with the values

@@ -1,6 +1,6 @@
 """
 The standalone app's description of this tool (app/spec.py): the Battlefield
-6, 4 and 1 installs it reads, the checks before a level can be extracted, and
+6, V, 4, 1, 2142, 2, Vietnam and 1942 installs it reads, the checks before a level can be extracted, and
 their levels as maps (new ones after a game update are found by
 app/manifest.py). `python -m heat3d_ext_battlefield.standalone_spec` runs the
 app from a checkout; the release executables run the same.
@@ -21,7 +21,23 @@ GAMES = {
     "bf6": ("Battlefield 6", "Battlefield 6", "modern"),
     "bf4": ("Battlefield 4", "Battlefield 4", "bf4"),
     "bf1": ("Battlefield 1", "Battlefield 1", "bf1"),
+    "bfv": ("Battlefield V", "Battlefield V", "bfv"),
 }
+
+#: The Refractor games: key -> (label, the folder their installers chose, their levels' folder).
+REFRACTOR = {
+    "bf2142": ("Battlefield 2142", "Battlefield 2142", "battlefield-2142"),
+    "bf2": ("Battlefield 2", "Battlefield 2", "battlefield-2"),
+    "bfvietnam": ("Battlefield Vietnam", "Battlefield Vietnam", "battlefield-vietnam"),
+    "bf1942": ("Battlefield 1942", "Battlefield 1942", "battlefield-1942"),
+}
+#: Where the Refractor games' installers put them, besides the launchers' folders.
+REFRACTOR_FOLDERS = (
+    r"C:\Program Files (x86)\EA GAMES",
+    r"C:\Program Files\EA GAMES",
+    r"C:\Program Files (x86)\Electronic Arts",
+    r"C:\Games",
+)
 
 
 def _generation(folder: Path) -> str | None:
@@ -87,8 +103,72 @@ def _maps_legacy(game: Path) -> list[MapSource]:
     g = _legacy(game)
     if g is None:
         return []
-    return [MapSource(name, name, list(tocs), note=tocs[0].relative_to(game).parts[0])
+    # Battlefield V keeps no table per level on disk: its levels are read through `Data/layout.toc`.
+    return [MapSource(name, name, [t for t in tocs if t.is_file()] or [game / "Data" / "layout.toc"],
+                      note=tocs[0].relative_to(game).parts[0])
             for name, tocs in sorted(g.multiplayer_levels().items())]
+
+
+# --------------------------------------------------------------------------- the Refractor games
+
+
+def _refractor(folder: Path):
+    """The Refractor game in `folder` (`refractor1.Refractor1Install` or `refractor2.Refractor2Install`), or None."""
+    from .frostbite import UnsupportedFrostbite
+    from .refractor1 import Refractor1Install
+    from .refractor2 import Refractor2Install
+
+    for kind in (Refractor1Install, Refractor2Install):
+        try:
+            return kind(folder)
+        except (UnsupportedFrostbite, OSError):
+            continue
+    return None
+
+
+def _refractor_finder(key: str):
+    label, folder_name, _ = REFRACTOR[key]
+
+    def test(p: Path) -> bool:
+        game = _refractor(p)
+        return game is not None and game.game == key
+
+    def find(given: str | None) -> Path | None:
+        if given:
+            return Path(given) if test(Path(given)) else None
+        from .cli import LAUNCHER_FOLDERS
+
+        return paths.first([Path(base) / folder_name for base in (*REFRACTOR_FOLDERS, *LAUNCHER_FOLDERS)], test)
+
+    return find
+
+
+def _maps_refractor(game: Path) -> list[MapSource]:
+    g = _refractor(game)
+    if g is None:
+        return []
+    out = []
+    for name, level in sorted(g.levels().items(), key=lambda kv: kv[0].lower()):
+        # Refractor 1: the level's archives; Refractor 2: its server.zip and client.zip.
+        sources = list(getattr(level, "archives", None) or [p for p in (level.server, level.client) if p])
+        out.append(MapSource(name, name.replace("_", " "), sources))
+    return out
+
+
+def _extract_refractor(game: Path, m: MapSource, out: Path, log) -> list[Path]:
+    from . import cli
+
+    code = cli.main(["level", m.id, "--game", str(game), "-o", str(out / f"{m.id}.glb"), "--textures"])
+    if code != 0:
+        raise RuntimeError(f"heat3d-battlefield-maps level exited {code}")
+    return _outputs(out, m)
+
+
+def _refractor_game(key: str) -> GameSpec:
+    label, _folder, subdir = REFRACTOR[key]
+    return GameSpec(key=key, label=label, find=_refractor_finder(key), subdir=subdir, maps=_maps_refractor,
+                    extract=_extract_refractor, existing_outputs=_outputs, output_version="0.11.0",
+                    platforms=("windows-x64",))
 
 
 def _stems(m: MapSource) -> re.Pattern:
@@ -257,17 +337,19 @@ MODELS_OUTPUT_VERSION = "0.10.0"
 MODELS_OUTPUT_FORMAT = 3
 
 
-def _game(key: str, maps, output_version: str) -> GameSpec:
+def _game(key: str, maps, output_version: str, content: bool = True) -> GameSpec:
     label, folder_name, _ = GAMES[key]
-    return GameSpec(
+    spec = GameSpec(
         key=key, label=label, find=_finder(key), subdir=folder_name.lower().replace(" ", "-"), build=_build,
         maps=maps, extract=_extract, existing_outputs=_outputs, output_version=output_version,
         platforms=("windows-x64",),
-        # New content beside new maps: the catalogue and the vehicle models, and the items the install holds.
-        contents=_contents, extract_content=_extract_content, catalog_items=_catalog_items,
-        # The vehicle packs of an older unit file version (3 since 0.10.0) are outdated, so `extract` rewrites them.
-        content_output_versions={"models": MODELS_OUTPUT_VERSION},
     )
+    if content:
+        # New content beside new maps: the catalogue and the vehicle models, and the items the install holds.
+        spec.contents, spec.extract_content, spec.catalog_items = _contents, _extract_content, _catalog_items
+        # The vehicle packs of an older unit file version (3 since 0.10.0) are outdated, so `extract` rewrites them.
+        spec.content_output_versions = {"models": MODELS_OUTPUT_VERSION}
+    return spec
 
 
 SPEC = Spec(
@@ -277,12 +359,14 @@ SPEC = Spec(
     version=__version__,
     tools={"heat3d-battlefield-maps": "heat3d_ext_battlefield.cli:main"},
     default_tool="heat3d-battlefield-maps",
-    description="Battlefield 6, 4 and 1 levels as 3D levels for the 3DHeat viewer",
+    description="Battlefield 6, V, 4, 1, 2142, 2, Vietnam and 1942 levels as 3D levels for the 3DHeat viewer",
     module="heat3d_ext_battlefield.standalone_spec",
     # Battlefield 4 and 1: 0.9.0, their levels and vehicles textured. Battlefield 6 stays at 0.3.0 so its levels (textured
     # since then) are not all redone; the vehicle packs are rewritten by `models`, whose units record the tool's version
     # (0.10.0 changed the vehicles only: camouflage, normal and roughness maps, variants).
-    games=[_game("bf6", _maps_modern, "0.3.0"), _game("bf4", _maps_legacy, "0.9.0"), _game("bf1", _maps_legacy, "0.9.0")],
+    # Battlefield V and the Refractor games: 0.11.0, their first; their levels only (no catalogue or vehicle models).
+    games=[_game("bf6", _maps_modern, "0.3.0"), _game("bfv", _maps_legacy, "0.11.0", content=False), _game("bf4", _maps_legacy, "0.9.0"),
+           _game("bf1", _maps_legacy, "0.9.0"), *(_refractor_game(k) for k in REFRACTOR)],
     checks=_checks,
     min_free_gb=5.0,
     notice="Not affiliated with or endorsed by Electronic Arts or DICE.",

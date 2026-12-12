@@ -1,0 +1,590 @@
+"""
+Battlefield 1942 and Battlefield Vietnam (Refractor 1) levels as 3DHeat levels.
+
+The install
+-----------
+A Refractor 1 game keeps its content per mod, `Mods/<mod>/Archives/`, in
+`.rfa` archives (`rfa`): the objects' scripts (`objects.rfa`), their meshes
+(`standardMesh.rfa`), textures (`texture.rfa`), and one archive per level
+under `Archives/<mod>/levels/` (`Bf1942/levels/Wake.rfa`). A file name inside
+an archive is the whole path (`bf1942/levels/wake/init.con`), so every
+archive of a mod mounts at the mod's root. A patch ships further archives
+(`texture_001.rfa`, `Wake_001.rfa`) whose files replace the same ones in the
+archives before them, or replaces an archive outright. The expansions of
+Battlefield 1942 (`Mods/XPack1`, `Mods/XPack2`) build on `Mods/bf1942`: their
+archives are read over it.
+
+The level
+---------
+- **Placed objects** come from running the level's scripts (`refractorcon`):
+  `init/terrain.con` (the terrain, and a few objects) and `staticobjects.con`
+  (the buildings, walls, trees with collision, props). The templates they
+  place are defined by the objects' scripts, every `.con` under `objects/`,
+  which are run first. A `LodObject` draws its first (finest) child.
+- **Meshes**: a `StandardMesh` geometry names its file (`GeometryTemplate.file`),
+  `standardmesh/<file>.sm`, read by `read_sm`. Its materials' colour maps are
+  in the `.rs` file beside it (`subshader "<material>" { texture "<path>"; }`).
+- **Terrain**: the terrain geometry (`GeometryTemplate.create patchTerrain`)
+  names its heightmap (`<file>.raw`, little-endian 16-bit words, a square
+  of `n x n`), the world's side (`worldSize`, metres), and `yScale`: a
+  sample's height is `word x yScale / 256` metres; rows run along +z and
+  columns along +x from the origin, `worldSize / n` metres apart. Checked on
+  two Battlefield Vietnam levels: the median gap between a placed object's
+  height and the ground under it is 0.24 to 0.31 m this way and 0.6 to 12 m in
+  any of the seven other ways the square could lie, and the ratio of an
+  object's height to the word under it is yScale / 256 to 0.1 %
+  (`tools/probe_refractor1_ground.py` repeats the check). `waterLevel` is
+  the sea's height.
+
+The StandardMesh file
+---------------------
+A version word (9 or 10), a word, the bounding box (two float triples), then
+the collision meshes (not read) and the visible mesh. The visible mesh is
+found by its first material record, which no collision data can be taken
+for::
+
+    u32 levels of detail (1 or 6), u32 material count
+    per material:   u32 name length, the name; u32 0, 0, 0; u32 4 (a
+                    triangle list); u32 vertex format (0x411, 0x2411);
+                    u32 vertex size (32, 40 or 64); u32 vertices; u32 indices;
+                    u32 (0, or 4 for a sorted, blended material)
+    then per material, in order: its vertices, then its 16-bit indices
+
+A vertex starts with its position, normal (two float triples) and texture
+coordinates (two floats); the rest of its size (a lightmap's coordinates; in
+the 64-byte form also a tangent frame) is not read. The vertices are stored
+one after the other (Battlefield 1942's 40-byte form), or in two blocks:
+first the 32 bytes of every vertex, then the rest of every vertex
+(Battlefield Vietnam's 64-byte form, where read interleaved a quarter of a
+large mesh's positions come out as not-a-number). Each material is read
+the way whose positions lie in the file's bounding box and whose normals
+are of unit length (95 % of them at least). The first
+level of detail is the finest. Every index has to name a vertex of its
+material and the last material's indices have to end inside the file, or
+the mesh is refused, and so it is if a position lies outside the file's
+bounding box. Of the meshes of both games' archives, the ones without
+a visible mesh are collision-only (`_c99`) and first-person soldier meshes.
+"""
+
+from __future__ import annotations
+
+import re
+import struct
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+
+from .frostbite import UnsupportedFrostbite
+from .rfa import ArchiveSet, RfaError
+
+BUDGET = 3_000_000
+
+#: Mod folder -> (game key, title, level folder name).
+GAMES = {
+    "bf1942": ("bf1942", "Battlefield 1942", "battlefield-1942"),
+    "xpack1": ("bf1942", "Battlefield 1942", "battlefield-1942"),
+    "xpack2": ("bf1942", "Battlefield 1942", "battlefield-1942"),
+    "bfvietnam": ("bfvietnam", "Battlefield Vietnam", "battlefield-vietnam"),
+}
+#: Mods a mod is read over, when it does not say so itself.
+BASES = {"xpack1": ["bf1942"], "xpack2": ["bf1942"]}
+
+_PATCH = re.compile(r"^(.*?)_(\d{3})$")
+
+
+class Refractor1Error(UnsupportedFrostbite):
+    pass
+
+
+# ---------------------------------------------------------------------------
+# Meshes
+
+_MATERIAL = re.compile(rb"([\x01-\x7f])\x00\x00\x00([\x20-\x7e]{1,127})\x00{12}\x04\x00\x00\x00", re.S)
+
+
+@dataclass
+class SmMaterial:
+    name: str
+    positions: np.ndarray
+    normals: np.ndarray
+    uvs: np.ndarray
+    faces: np.ndarray
+
+
+class SmError(Refractor1Error):
+    pass
+
+
+def read_sm(data: bytes, name: str = "mesh") -> list[SmMaterial]:
+    """The finest visible mesh of a StandardMesh file, one entry per material."""
+    if len(data) < 32 or struct.unpack_from("<I", data, 0)[0] not in (9, 10):
+        raise SmError(f"{name}: not a StandardMesh file of a version this reads")
+    for m in _MATERIAL.finditer(data, 32):
+        if m.group(1)[0] != len(m.group(2)):
+            continue
+        start = m.start()
+        if start < 8:
+            continue
+        lods, count = struct.unpack_from("<II", data, start - 8)
+        if not 1 <= count <= 256 or not 1 <= lods <= 16:
+            continue
+        try:
+            return _materials(data, start, count, name)
+        except (SmError, struct.error, ValueError):
+            continue
+    raise SmError(f"{name}: no visible mesh")
+
+
+def _materials(data: bytes, at: int, count: int, name: str) -> list[SmMaterial]:
+    heads = []
+    for _ in range(count):
+        (length,) = struct.unpack_from("<I", data, at)
+        material = data[at + 4 : at + 4 + length].decode("latin-1")
+        at += 4 + length
+        words = struct.unpack_from("<9I", data, at)
+        at += 36
+        if words[3] != 4 or words[5] < 32 or words[5] % 4:
+            raise SmError(f"{name}: material {material} is not a triangle list of a known vertex size")
+        heads.append((material, words[5], words[6], words[7]))
+    box = np.frombuffer(data, "<f4", 6, 8).reshape(2, 3)
+    slack = 1.0 + 0.1 * np.abs(box[1] - box[0])
+    out = []
+    for material, stride, vertices, indices in heads:
+        end = at + stride * vertices + 2 * indices
+        if end > len(data) or indices % 3:
+            raise SmError(f"{name}: material {material} runs past the file")
+        faces = np.frombuffer(data, "<u2", indices, at + stride * vertices).astype(np.int64).reshape(-1, 3)
+        if len(faces) and faces.max() >= vertices:
+            raise SmError(f"{name}: material {material} has an index past its vertices")
+        # Interleaved (each vertex `stride` bytes) or in two blocks (32 bytes a vertex, then the rest).
+        interleaved = np.frombuffer(data, np.uint8, stride * vertices, at).reshape(vertices, stride)[:, :32]
+        blocks = np.frombuffer(data, np.uint8, 32 * vertices, at).reshape(vertices, 32)
+        for raw in (interleaved, blocks):
+            floats = raw.copy().view("<f4")
+            if _plausible(floats, box, slack):
+                break
+        else:
+            raise SmError(f"{name}: material {material}'s vertices read neither interleaved nor in two blocks")
+        out.append(SmMaterial(material, floats[:, 0:3], floats[:, 3:6], floats[:, 6:8], faces))
+        at = end
+    return out
+
+
+def _plausible(floats: np.ndarray, box: np.ndarray, slack: np.ndarray) -> bool:
+    """Finite, inside the file's bounding box (with slack), and nearly every normal of unit length."""
+    if not len(floats):
+        return True
+    if not np.isfinite(floats).all():
+        return False
+    p = floats[:, 0:3]
+    if (p < box[0] - slack).any() or (p > box[1] + slack).any():
+        return False
+    length = np.linalg.norm(floats[:, 3:6], axis=1)
+    return float(np.mean(np.abs(length - 1) < 0.05)) >= 0.95
+
+
+_SUBSHADER = re.compile(r'subshader\s+"([^"]+)"[^{]*\{(.*?)\}', re.S | re.I)
+_TEXTURE = re.compile(r'\btexture\s+"([^"]+)"', re.I)
+_ALPHA = re.compile(r"\b(alphatestref|transparent|blendsrc)\b", re.I)
+
+
+def read_rs(text: str) -> dict[str, tuple[str, bool]]:
+    """A `.rs` shader file: material name (lower case) -> (colour map path, alpha-tested)."""
+    out = {}
+    for m in _SUBSHADER.finditer(text):
+        tex = _TEXTURE.search(m.group(2))
+        if tex:
+            out[m.group(1).lower()] = (tex.group(1).replace("\\", "/"), bool(_ALPHA.search(m.group(2))))
+    return out
+
+
+def tree_proxy(data: bytes | None) -> list[SmMaterial] | None:
+    """
+    A tree (`TreeMesh`, `.tm`) as a cone over a trunk the size of the tree:
+    the file's bounding box (two float triples at byte 12, after a version
+    word 3, a word and a count) gives its height and crown. The tree's own
+    mesh is not read yet.
+    """
+    if not data or len(data) < 36 or struct.unpack_from("<I", data, 0)[0] != 3:
+        return None
+    lo, hi = np.frombuffer(data, "<f4", 6, 12).reshape(2, 3).astype(np.float64)
+    if not (np.isfinite(lo).all() and np.isfinite(hi).all()) or (hi - lo).min() < 0 or hi[1] - lo[1] <= 0:
+        return None
+    cx, cz = (lo[0] + hi[0]) / 2, (lo[2] + hi[2]) / 2
+    radius = max(0.3, min(hi[0] - lo[0], hi[2] - lo[2]) / 2)
+    height = hi[1] - max(lo[1], 0.0)
+    base = max(lo[1], 0.0)
+    crown = base + 0.25 * height
+    k = 8
+    angles = np.arange(k) * 2 * np.pi / k
+    ring = np.stack([cx + radius * np.cos(angles), np.full(k, crown), cz + radius * np.sin(angles)], 1)
+    trunk = np.stack([cx + 0.15 * radius * np.cos(angles), np.full(k, base), cz + 0.15 * radius * np.sin(angles)], 1)
+    top = np.array([[cx, hi[1], cz]])
+    points = np.concatenate([ring, top, trunk]).astype(np.float32)
+    faces = [[i, k, (i + 1) % k] for i in range(k)]  # the crown's sides
+    faces += [[i, (i + 1) % k, k + 1 + i] for i in range(k)]  # under the crown down to the trunk
+    faces = np.array(faces, np.int64)
+    normals = np.zeros_like(points)
+    normals[:, 1] = 1
+    return [SmMaterial("tree", points, normals, np.zeros((len(points), 2), np.float32), faces)]
+
+
+# ---------------------------------------------------------------------------
+# The install
+
+
+def _archive_key(path: Path, root: Path) -> tuple:
+    rel = path.relative_to(root).with_suffix("")
+    m = _PATCH.match(rel.name)
+    stem, number = (m.group(1), int(m.group(2))) if m else (rel.name, 0)
+    return (str(rel.parent).lower(), stem.lower(), number)
+
+
+def find_mods(root: str | Path) -> Path:
+    """The `Mods` folder of a Refractor 1 install (given the game's folder, `Mods`, or a mod's folder)."""
+    root = Path(root)
+    for candidate in (root / "Mods", root, root.parent):
+        if candidate.is_dir() and any((m / "Archives").is_dir() and any((m / "Archives").rglob("*.rfa"))
+                                      for m in candidate.iterdir() if m.is_dir()):
+            return candidate
+    raise Refractor1Error(f"{root} holds no Refractor 1 mod (Mods\\<mod>\\Archives\\*.rfa)")
+
+
+@dataclass
+class R1Level:
+    name: str
+    mod: str
+    archives: list[Path] = field(default_factory=list)
+
+
+class Refractor1Install:
+    """Battlefield 1942 (with its expansions) or Battlefield Vietnam: mods, levels and the archives they read."""
+
+    def __init__(self, root: str | Path):
+        self.mods_folder = find_mods(root)
+        self.mods = {m.name.lower(): m for m in self.mods_folder.iterdir()
+                     if m.is_dir() and (m / "Archives").is_dir()}
+        known = [GAMES[m] for m in self.mods if m in GAMES]
+        if not known:
+            raise Refractor1Error(f"{self.mods_folder} has no Battlefield 1942 or Battlefield Vietnam mod")
+        self.game, self.title, self.folder = known[0]
+        self.untested = False
+        self._sets: dict[str, ArchiveSet] = {}
+        self._templates: dict[str, object] = {}
+
+    def chain(self, mod: str) -> list[str]:
+        """The mod and those it is read over, base first."""
+        bases = list(BASES.get(mod, []))
+        init = self.mods[mod] / "init.con"
+        if init.is_file():
+            for line in init.read_text("latin-1").splitlines():
+                m = re.match(r"\s*game\.addModPath\s+mods/([^/\s]+)", line, re.I)
+                if m and m.group(1).lower() != mod and m.group(1).lower() not in bases:
+                    bases.append(m.group(1).lower())
+        return [b for b in reversed(bases) if b in self.mods] + [mod]
+
+    def _common(self, mod: str) -> list[Path]:
+        """A mod's archives outside its levels folder, in reading order."""
+        root = self.mods[mod] / "Archives"
+        paths = [p for p in root.rglob("*.rfa") if "levels" not in [q.lower() for q in p.relative_to(root).parts[:-1]]]
+        return sorted(paths, key=lambda p: _archive_key(p, root))
+
+    def archives(self, mod: str) -> ArchiveSet:
+        if mod not in self._sets:
+            files = []
+            for m in self.chain(mod):
+                files += self._common(m)
+            self._sets[mod] = ArchiveSet(files)
+        return self._sets[mod]
+
+    def levels(self) -> dict[str, R1Level]:
+        out: dict[str, R1Level] = {}
+        for mod in sorted(self.mods, key=lambda m: (m not in ("bf1942", "bfvietnam"), m)):
+            root = self.mods[mod] / "Archives"
+            for path in sorted(root.rglob("*.rfa"), key=lambda p: _archive_key(p, root)):
+                parts = [q.lower() for q in path.relative_to(root).parts[:-1]]
+                if "levels" not in parts:
+                    continue
+                stem = path.stem
+                m = _PATCH.match(stem)
+                base = m.group(1) if m else stem
+                level = out.get(base.lower())
+                if level is None:
+                    if m:
+                        continue  # a patch of a level that is not here
+                    level = out[base.lower()] = R1Level(base, mod)
+                level.archives.append(path)
+        return {v.name: v for v in out.values()}
+
+    def level(self, name: str) -> R1Level:
+        for key, value in self.levels().items():
+            if key.lower() == name.lower():
+                return value
+        raise Refractor1Error(f"no level {name} in {self.mods_folder}")
+
+
+# ---------------------------------------------------------------------------
+# Scripts
+
+
+class _Files:
+    """The level's archives over the mod's: what the scripts read."""
+
+    def __init__(self, common: ArchiveSet, level: ArchiveSet):
+        self.common, self.own = common, level
+
+    def read(self, name: str) -> bytes | None:
+        key = name.lower().replace("\\", "/").lstrip("/")
+        for source in (self.own, self.common):
+            if key in source:
+                try:
+                    return source.read(key)
+                except RfaError:
+                    return None
+        return None
+
+    def names(self, prefix: str = "") -> list[str]:
+        return sorted(set(self.own.names(prefix)) | set(self.common.names(prefix)))
+
+
+def level_scripts(install: Refractor1Install, level: R1Level, files: _Files):
+    """The templates of the objects' scripts and the level's placed objects."""
+    from .refractorcon import Interpreter, Scripts
+
+    key = level.mod
+    if key not in install._templates:
+        templates = Interpreter(files.read)
+        for path in files.common.names("objects/"):
+            if path.endswith(".con") and path.rsplit("/", 1)[-1] in ("geometries.con", "objects.con"):
+                templates.run_text(files.common.read(path).decode("latin-1"), path)
+        install._templates[key] = templates.out
+    base: Scripts = install._templates[key]
+    scripts = Scripts(objects=dict(base.objects), geometries=dict(base.geometries))
+    interpreter = Interpreter(files.read, scripts)
+    root = level_root(files, level.name)
+    interpreter.run(f"{root}/init/terrain.con")
+    interpreter.run(f"{root}/staticobjects.con")
+    return scripts, root
+
+
+def level_root(files: _Files, name: str) -> str:
+    """The level's folder inside its archives (`bf1942/levels/wake`)."""
+    tail = f"/levels/{name.lower()}/"
+    for path in files.own.names():
+        i = path.find(tail)
+        if i >= 0:
+            return path[: i + len(tail) - 1]
+    raise Refractor1Error(f"the archives of {name} hold no level folder")
+
+
+# ---------------------------------------------------------------------------
+# Terrain
+
+
+@dataclass
+class Terrain:
+    heights: np.ndarray
+    spacing: float
+    water: float | None
+
+
+def read_terrain(scripts, files: _Files) -> Terrain:
+    terrain = next((g for g in scripts.geometries.values() if g.kind.lower() == "patchterrain"), None)
+    if terrain is None or not terrain.file:
+        raise Refractor1Error("the level makes no terrain geometry")
+    data = files.read(terrain.file.replace("\\", "/") + ".raw")
+    if data is None:
+        raise Refractor1Error(f"the heightmap {terrain.file}.raw is not in the archives")
+    n = int(round((len(data) // 2) ** 0.5))
+    if n * n * 2 != len(data):
+        raise Refractor1Error(f"the heightmap holds {len(data)} bytes, not a square of 16-bit words")
+    world = float((scripts.setting("geometrytemplate.worldsize") or ["0"])[0] or 0) or float(n * 4)
+    yscale = float((scripts.setting("geometrytemplate.yscale") or ["1"])[0] or 1)
+    water = scripts.setting("geometrytemplate.waterlevel")
+    heights = np.frombuffer(data, "<u2").reshape(n, n).astype(np.float32) * (yscale / 256.0)
+    return Terrain(heights, world / n, float(water[0]) if water else None)
+
+
+def height_at(terrain: Terrain, x: np.ndarray, z: np.ndarray) -> np.ndarray:
+    n = terrain.heights.shape[0]
+    c = np.clip(np.round(np.asarray(x) / terrain.spacing).astype(int), 0, n - 1)
+    r = np.clip(np.round(np.asarray(z) / terrain.spacing).astype(int), 0, n - 1)
+    return terrain.heights[r, c]
+
+
+#: Terrain drawn with at most this many samples a side.
+TERRAIN_SIDE = 1025
+
+
+def add_terrain(model, terrain: Terrain, report: dict) -> None:
+    from .frostbitelevel import COLOURS
+    from .legacylevel import _ground_colours
+    from .refractor2 import _grid
+
+    n = terrain.heights.shape[0]
+    step = max(1, int(np.ceil((n - 1) / (TERRAIN_SIDE - 1))))
+    points, faces, ny = _grid(terrain.heights, 0.0, 0.0, terrain.spacing, step)
+    model.add("ground:terrain", points, faces, _ground_colours(points, ny, None))
+    report["terrain"] = f"{n}x{n} at {terrain.spacing:g} m"
+    if terrain.water is not None and float(terrain.heights.min()) < terrain.water:
+        side = n * terrain.spacing
+        corners = np.array([[-side, terrain.water, -side], [2 * side, terrain.water, -side],
+                            [2 * side, terrain.water, 2 * side], [-side, terrain.water, 2 * side]], np.float32)
+        model.add("water:water", corners, np.array([[0, 2, 1], [0, 3, 2]]), np.array(COLOURS["water:water"], np.float32))
+        report["water"] = f"at {terrain.water:g} m"
+    model.heightfield = (terrain.heights, 0.0, 0.0, terrain.spacing)
+
+
+# ---------------------------------------------------------------------------
+# The level
+
+
+_BUILDING = re.compile(r"build|house|hut|bunker|church|temple|facade|barrack|hangar|tower|shed|factory|station|"
+                       r"villa|farm|barn|chapel|castle|fort|warehouse|depot|shack|wall", re.I)
+_TREE = re.compile(r"palm|tree|bush|hedge|jungle|bamboo|plant|grass|vegetation", re.I)
+#: Templates and meshes that are not scenery.
+_NOT_SURFACE = re.compile(r"(^|/)(effects|soldiers|kits|weapons|handweapons|vehicles|sky)/|^e_|^1p|_c99_|lightmap",
+                          re.I)
+
+
+def kind_of(folder: str, geometry: str) -> str:
+    from .frostbitelevel import category
+
+    if _TREE.search(geometry) or "/vegetation/" in f"/{folder}/":
+        return "structure:trees"
+    if _BUILDING.search(geometry):
+        return "structure:buildings"
+    return category(f"{folder}/{geometry}", [])
+
+
+def build_refractor1_level(install, name: str, textures: int = 0, budget: int = BUDGET, log=print):
+    """The level's terrain and placed meshes as a `legacylevel.LegacyLevelModel`, named as the game names it."""
+    from types import SimpleNamespace
+
+    from .frostbitelevel import COLOURS, place
+    from .legacylevel import LegacyLevelModel, _choose
+    from .refractor2 import decode_dds
+    from .refractorcon import placed_geometries
+
+    game = install if isinstance(install, Refractor1Install) else Refractor1Install(install)
+    level = game.level(name)
+    files = _Files(game.archives(level.mod), ArchiveSet(level.archives))
+    scripts, root = level_scripts(game, level, files)
+    model = LegacyLevelModel(level.name)
+    report = model.report
+    if game.untested:
+        report["note"] = f"{game.title} has not been tried"
+    placed = placed_geometries(scripts)
+    report["placed objects"] = len(scripts.placed)
+    meshes: dict[str, tuple] = {}
+    copies: dict[str, np.ndarray] = {}
+    missing = unread = skipped = trees = 0
+    for geometry, rows in sorted(placed.items()):
+        template = scripts.geometries.get(geometry)
+        if template is not None and template.kind.lower() == "treemesh" and template.file:
+            file = template.file.replace("\\", "/").rsplit("/", 1)[-1]
+            materials = tree_proxy(files.read(f"treemesh/{file}.tm"))
+            if materials is None:
+                missing += 1
+                continue
+            rows = np.array(rows)
+            rows = rows[np.abs(np.linalg.det(rows[:, :3, :3])) > 1e-9]
+            if len(rows):
+                pts = materials[0].positions
+                meshes[geometry] = (file, materials, "structure:trees", len(materials[0].faces), pts.min(0), pts.max(0))
+                copies[geometry] = rows
+                trees += len(rows)
+            continue
+        if template is None or template.kind.lower() != "standardmesh" or not template.file:
+            if template is None or template.kind.lower() not in ("patchterrain", "treemesh"):
+                missing += 1
+            else:
+                skipped += len(rows)
+            continue
+        file = template.file.replace("\\", "/").rsplit("/", 1)[-1]
+        if _NOT_SURFACE.search(template.folder + "/") or _NOT_SURFACE.search(file):
+            skipped += len(rows)
+            continue
+        data = files.read(f"standardmesh/{file}.sm")
+        if data is None:
+            missing += 1
+            continue
+        try:
+            materials = read_sm(data, file)
+        except SmError as exc:
+            unread += 1
+            log(f"  unread: {exc}")
+            continue
+        rows = np.array(rows)
+        rows = rows[np.abs(np.linalg.det(rows[:, :3, :3])) > 1e-9]
+        if not len(rows):
+            continue
+        pts = np.concatenate([m.positions for m in materials])
+        meshes[geometry] = (file, materials, kind_of(template.folder, file), sum(len(m.faces) for m in materials),
+                            pts.min(0), pts.max(0))
+        copies[geometry] = rows
+    report["placed meshes"] = len(meshes)
+    report["placed copies"] = int(sum(len(v) for v in copies.values()))
+    report["meshes missing"] = missing
+    if unread:
+        report["meshes unread"] = unread
+    if trees:
+        report["trees (drawn as a cone the size of the tree)"] = trees
+    if skipped:
+        report["copies left out (effects, helpers)"] = skipped
+    shims = {n: SimpleNamespace(triangles=[v[3]], mesh=SimpleNamespace(low=v[4], high=v[5])) for n, v in meshes.items()}
+    chosen = _choose(shims, {n: len(v) for n, v in copies.items()}, budget)
+    images: dict[str, np.ndarray | None] = {}
+    textured = flat = 0
+    for geometry, (file, materials, part, _tris, _lo, _hi) in sorted(meshes.items()):
+        if chosen[geometry] < 0:
+            report["left out for the budget"] = report.get("left out for the budget", 0) + 1
+            continue
+        rows = copies[geometry]
+        shaders = {}
+        if textures:
+            rs = files.read(f"standardmesh/{file}.rs")
+            shaders = read_rs(rs.decode("latin-1")) if rs else {}
+        colour = np.array(COLOURS.get(part, COLOURS["structure:props"]), np.float32)
+        flip = np.linalg.det(rows[:, :3, :3]) < 0
+        for material in materials:
+            if not len(material.faces):
+                continue
+            world = place(material.positions, rows)
+            k = len(material.positions)
+            faces = (material.faces[None, :, :] + (np.arange(len(rows)) * k)[:, None, None]).reshape(-1, 3)
+            if flip.any():
+                mask = np.repeat(flip, len(material.faces))
+                faces[mask] = faces[mask][:, ::-1]
+            image = None
+            shader = shaders.get(material.name.lower())
+            if shader is not None:
+                path, alpha = shader
+                key = path.lower()
+                if key not in images:
+                    data = files.read(key + ".dds") or files.read(key + ".tga") or files.read(key)
+                    images[key] = decode_dds(data, textures, alpha)
+                image = images[key]
+            if image is None:
+                if textures:
+                    flat += 1
+                model.add(part, world, faces, colour)
+                continue
+            textured += 1
+            name_part = f"{part} t_{shader[0].rsplit('/', 1)[-1].lower()}"
+            model.textures[name_part] = image
+            # The game's texture coordinates run down the image; glTF's do too, from the top.
+            model.add(name_part, world, faces, colour, np.tile(material.uvs, (len(rows), 1)))
+    try:
+        terrain = read_terrain(scripts, files)
+    except Refractor1Error as exc:
+        report["terrain"] = f"none ({exc})"
+        terrain = None
+    if terrain is not None:
+        add_terrain(model, terrain, report)
+    if textures:
+        report["textured sections"] = f"{textured} of {textured + flat}"
+        report["colour maps"] = sum(1 for v in images.values() if v is not None)
+    report["triangles"] = model.triangles()
+    return model

@@ -1,4 +1,4 @@
-# 3DHeat Battlefield: Battlefield 6, 4 and 1 levels as 3D levels
+# 3DHeat Battlefield: Battlefield levels as 3D levels
 
 **What is it?** This tool turns a Battlefield 6 level, read from your own
 install, into a 3D model you can fly over in the
@@ -13,10 +13,30 @@ and the buildings under it, in the game's own coordinates.
 **Example:** `heat3d-battlefield-maps level <level> -o level.glb --textures` ->
 `level.glb`, a few hundred MB.
 
-**Battlefield 4 and Battlefield 1:** every multiplayer level, from the game
+**The other Battlefield games:** every multiplayer level, from the game
 folder you give: `heat3d-battlefield-maps level all --game "<folder>" -o <dir>`
-writes `<Level>.glb` per level (terrain, placed meshes, flat colours, about
-100 MB each). See [Battlefield 4 and Battlefield 1 levels](https://holdi601.github.io/3DHeat-Ext-Battlefield/level-battlefield-older.html).
+writes `<Level>.glb` per level (terrain, placed meshes, with `--textures` their
+colour maps). See [Battlefield V, 4 and 1 levels](https://holdi601.github.io/3DHeat-Ext-Battlefield/level-battlefield-older.html)
+and [Battlefield 1942, Vietnam, 2 and 2142 levels](https://holdi601.github.io/3DHeat-Ext-Battlefield/level-battlefield-refractor.html).
+
+| Game | Levels | Tried on the game's own files |
+|---|---|---|
+| Battlefield 6 | terrain, placed meshes, colour maps, ground decals, walkable surfaces | yes |
+| Battlefield 2042 | read as Battlefield 6 is | no: untested, needs the game installed |
+| Battlefield V | terrain (with its colour map), placed meshes, colour maps | yes |
+| Battlefield 1 | terrain (with its colour map), placed meshes, colour maps | yes |
+| Battlefield 4 | terrain, placed meshes, colour maps | yes |
+| Battlefield Hardline | read as Battlefield 4 is | no: untested, needs the game installed |
+| Battlefield 3 | read as Battlefield 4 is, its tables decoded | no: untested, needs the game installed |
+| Battlefield: Bad Company 2 | terrain, placed meshes (flat colours) | no: untested, needs the game installed |
+| Battlefield 2142 | terrain (with its colour map), placed meshes, colour maps, water | yes |
+| Battlefield 2 | terrain (with its colour map), placed meshes, colour maps, water | yes |
+| Battlefield Heroes | read as Battlefield 2 is | no: untested, needs the game installed |
+| Battlefield Vietnam | terrain, placed meshes, colour maps, water, trees as cones | yes |
+| Battlefield 1942 (and its expansions) | terrain, placed meshes, colour maps, water, trees as cones | yes |
+
+An untested game's `levels` and `level` print `untested - needs the game
+installed` beside its name.
 
 **Documentation:** [holdi601.github.io/3DHeat-Ext-Battlefield](https://holdi601.github.io/3DHeat-Ext-Battlefield/), a page per
 command with step-by-step use and example output. Part of
@@ -40,7 +60,7 @@ what the tool does, which games it is for and how to call it.
 No Python needed: download `heat3d-battlefield-<version>-windows-x64.zip`
 from the [latest release](https://github.com/Holdi601/3DHeat-Ext-Battlefield/releases/latest),
 check it against `SHA256SUMS`, unpack it and start `heat3d-battlefield`. Its
-window finds your Battlefield 6, 4 and 1 installs, says what is missing, lists
+window finds your Battlefield 6, V, 4, 1, 2142, 2, Vietnam and 1942 installs, says what is missing, lists
 the levels that are new or changed since the last extraction and extracts the
 ones you pick into the 3DHeat levels folder, and asks before it updates
 itself. `heat3d-battlefield --help` lists its commands (every command below
@@ -116,8 +136,9 @@ Without pip, the tool finds GameFiles in `HEAT3D_GAMEFILES`, in `../../gamefiles
 |---|---|---|
 | `levels [--install FOLDER]` | where the game is, and every level it ships | [levels and level](https://holdi601.github.io/3DHeat-Ext-Battlefield/level-battlefield.html) |
 | `level <level> [-o FILE] [options]` | one level as a `.glb` | [levels and level](https://holdi601.github.io/3DHeat-Ext-Battlefield/level-battlefield.html) |
-| `levels --game FOLDER`, `level <level>\|all --game FOLDER` | Battlefield 4 and Battlefield 1: their multiplayer levels | [Battlefield 4 and 1](https://holdi601.github.io/3DHeat-Ext-Battlefield/level-battlefield-older.html) |
-| `layouts <level>|all --game FOLDER` | Battlefield 6, 4 and 1: each game mode's capture points, objectives, combat areas and spawns (each linked to its flag) as `<Level>.layouts.json`\|all --game FOLDER` | Battlefield 4 and Battlefield 1: each game mode's capture points, objectives, combat areas and spawns as `<Level>.layouts.json` | [layouts](https://holdi601.github.io/3DHeat-Ext-Battlefield/layouts.html) |
+| `levels --game FOLDER`, `level <level>\|all --game FOLDER` | Battlefield V, 4 and 1: their multiplayer levels | [Battlefield V, 4 and 1](https://holdi601.github.io/3DHeat-Ext-Battlefield/level-battlefield-older.html) |
+| `levels --game FOLDER`, `level <level>\|all --game FOLDER` | Battlefield 1942, Vietnam, 2 and 2142: their levels | [Battlefield 1942, Vietnam, 2 and 2142](https://holdi601.github.io/3DHeat-Ext-Battlefield/level-battlefield-refractor.html) |
+| `layouts <level>\|all --game FOLDER` | Battlefield 6, 4 and 1: each game mode's capture points, objectives, combat areas and spawns (each linked to its flag) as `<Level>.layouts.json` | [layouts](https://holdi601.github.io/3DHeat-Ext-Battlefield/layouts.html) |
 | `catalog [--game FOLDER]` | Battlefield 6, 4 and 1: every vehicle (name, class, side, the real vehicle), weapon and gadget as `<game>/catalog.json` | below |
 | `models [--game FOLDER] [--only WORD...] [--force] [--no-textures]` | Battlefield 6, 4 and 1: the vehicles' models as a local model pack, `model-packs/<game>/` | below |
 | `identify <file>` | whether a file is a Frostbite table of contents, and what it holds | [identify](https://holdi601.github.io/3DHeat-Ext-Battlefield/identify.html) |

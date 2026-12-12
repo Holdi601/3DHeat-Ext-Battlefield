@@ -15,7 +15,8 @@ def test_models_output_version_follows_the_unit_format():
     # A new unit file version must raise MODELS_OUTPUT_VERSION (to the version that brings it) and its format.
     assert MODELS_OUTPUT_FORMAT == UNIT_VERSION
     for g in SPEC.games:
-        assert g.content_output_versions["models"] == MODELS_OUTPUT_VERSION
+        if g.contents is not None:
+            assert g.content_output_versions["models"] == MODELS_OUTPUT_VERSION
 
 
 def _install(tmp_path: Path):

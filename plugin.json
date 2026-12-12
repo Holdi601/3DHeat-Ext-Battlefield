@@ -17,6 +17,26 @@
     {
       "id": "bf1",
       "name": "Battlefield 1"
+    },
+    {
+      "id": "bfv",
+      "name": "Battlefield V"
+    },
+    {
+      "id": "bf2142",
+      "name": "Battlefield 2142"
+    },
+    {
+      "id": "bf2",
+      "name": "Battlefield 2"
+    },
+    {
+      "id": "bfvietnam",
+      "name": "Battlefield Vietnam"
+    },
+    {
+      "id": "bf1942",
+      "name": "Battlefield 1942"
     }
   ],
   "platforms": [
@@ -68,7 +88,8 @@
     "steam": [
       "Battlefield 6",
       "Battlefield 4",
-      "Battlefield 1"
+      "Battlefield 1",
+      "Battlefield V"
     ],
     "paths": [
       "{programfiles}/EA Games/Battlefield 6",
@@ -79,12 +100,23 @@
       "{programfilesx86}/Origin Games/Battlefield 4",
       "{programfiles}/Epic Games/Battlefield 4",
       "{programfilesx86}/Origin Games/Battlefield 1",
-      "{programfiles}/Epic Games/Battlefield 1"
+      "{programfiles}/Epic Games/Battlefield 1",
+      "{programfiles}/EA Games/Battlefield V",
+      "{programfilesx86}/Origin Games/Battlefield V",
+      "{programfilesx86}/EA GAMES/Battlefield 2142",
+      "{programfilesx86}/EA GAMES/Battlefield 2",
+      "{programfilesx86}/EA GAMES/Battlefield Vietnam",
+      "{programfilesx86}/EA GAMES/Battlefield 1942"
     ],
     "processes": [
       "bf6.exe",
       "bf4.exe",
-      "bf1.exe"
+      "bf1.exe",
+      "bfv.exe",
+      "BF2142.exe",
+      "BF2.exe",
+      "BfVietnam.exe",
+      "BF1942.exe"
     ]
   }
 }

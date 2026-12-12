@@ -42,6 +42,29 @@ The chain of eight-byte-headed blocks `frostbite.decompress_payload` reads;
 in both games the blocks are LZ4 or stored. The signed header's magic ends in
 01 (Battlefield 1) or 03 (Battlefield 4), and in both the tree follows the 556
 bytes in the clear.
+
+Battlefield 3 and Battlefield Hardline (untested)
+-------------------------------------------------
+Both are read as Battlefield 4 is: the same `Data/cas.cat`, `Update/<pack>/Data`
+layers and Win32 superbundles, from public format notes, not yet checked
+against either game. What the notes give as different:
+
+- Battlefield 3's tables (and, where they carry the header, catalogues) are
+  XOR-obfuscated with the key in their own header, under the magic ending in
+  00 or 01 (`frostbite.clear_body` undoes it; `strip_signature` calls it).
+  Its `.sb` files are not obfuscated.
+- Battlefield 3's payload blocks are zlib or stored rather than LZ4; the block
+  chain is the same and `decompress_payload` reads both.
+- Battlefield 3's catalogue is the first form below (sixteen `Nyan` bytes,
+  32-byte records).
+- Battlefield 3's expansion packs and patch may keep their levels in
+  superbundles that are not in cas mode, read here as Battlefield 4's
+  expansions are (a patch's edits to such a bundle are not applied).
+
+The game is told by `games.identify` (the executable, then the folder's name,
+then `layout.toc`'s magic); `generation` is "bf3", "bfh" or "bf4", and the
+mesh, texture and terrain readers take Battlefield 4's layouts for the other
+two (see their tables).
 """
 
 from __future__ import annotations
@@ -52,7 +75,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .frostbite import T_OBJECT, UnsupportedFrostbite, _Cursor, _read_value, decompress_payload
+from .frostbite import T_OBJECT, UnsupportedFrostbite, _Cursor, _read_value, clear_body, decompress_payload
 
 #: The bytes a signed Frostbite file starts with, and its header's length.
 SIGNED_MAGIC = b"\x00\xd1\xce"
@@ -62,13 +85,18 @@ NYAN = b"Nyan" * 4
 #: Game generations this module reads, by what the install holds.
 BF4 = "bf4"
 BF1 = "bf1"
+#: Read with Battlefield 4's readers; untested (see "Battlefield 3 and Battlefield Hardline").
+BF3 = "bf3"
+BFH = "bfh"
 
 
 def strip_signature(data: bytes) -> bytes:
-    """A file's contents after its signed header, if it has one."""
-    if data[:3] == SIGNED_MAGIC and len(data) >= SIGNED_HEADER:
-        return data[SIGNED_HEADER:]
-    return data
+    """
+    A file's contents after its signed header, if it has one, in the clear:
+    Battlefield 3's obfuscated tables and catalogues are XORed with the key
+    in their header (`frostbite.clear_body`).
+    """
+    return clear_body(data)
 
 
 def read_tree(data: bytes, at: int = 0, name: str = "tree"):
@@ -114,6 +142,12 @@ def read_cat(path: Path) -> tuple[np.ndarray, dict[bytes, tuple[bytes, bytes]]]:
             for i in range(edits):
                 row = tail[i * 60 : i * 60 + 60]
                 patches[row[:20]] = (row[20:40], row[40:60])
+    if count is None and len(body) >= 24:
+        # Battlefield V: six words (the record count, then five that are zero
+        # in every catalogue shipped) and 36-byte records, no edit table.
+        header = struct.unpack_from("<6I", body, 0)
+        if not any(header[1:]) and 24 + header[0] * 36 == len(body):
+            count, width, start = header[0], 36, 24
     if count is None:
         if len(body) % 32:
             raise UnsupportedFrostbite(f"{path}: the records do not fill the catalogue in either known form")
@@ -355,7 +389,10 @@ class LegacyInstall:
             # Layers, newest first: the patch, then the base game.
             self.layers = [self.root / "Patch", data]
         elif (data / "cas.cat").is_file():
-            self.generation = BF4
+            from .games import identify
+
+            found = identify(self.root)
+            self.generation = found.key if found is not None and found.key in (BF3, BFH) else BF4
             update = self.root / "Update"
             packs = sorted(p / "Data" for p in update.iterdir() if (p / "Data").is_dir()) if update.is_dir() else []
             patch = [p for p in packs if p.parent.name.lower() == "patch"]
@@ -366,6 +403,27 @@ class LegacyInstall:
             )
         self._store: CasStore | None = None
         self._all_chunks: dict[bytes, LegacyEntry] | None = None
+
+    # -- which game ------------------------------------------------------------
+
+    @property
+    def game(self):
+        """The game (`games.Game`): its title, level folder and whether it is untested."""
+        from .games import GAMES
+
+        return GAMES[self.generation]
+
+    @property
+    def title(self) -> str:
+        return self.game.title
+
+    @property
+    def folder(self) -> str:
+        return self.game.folder
+
+    @property
+    def untested(self) -> bool:
+        return self.game.untested
 
     @property
     def store(self) -> CasStore:
@@ -576,6 +634,25 @@ class LegacyInstall:
         else:
             raw = store.raw(entry.sha1)
         return decompress_payload(raw)
+
+
+def open_install(root: str | Path) -> LegacyInstall:
+    """
+    The install at `root`: Battlefield V's manifest form, else the superbundles
+    of Battlefield 3, Hardline, 4 or 1. Battlefield 2042 and 6 (the binary
+    tables `frostbitebundle` reads) and Bad Company 2 (`frostbite15`) are
+    refused, so a caller falls through to their readers.
+    """
+    from .games import identify
+    from .manifest import ManifestInstall
+
+    found = identify(root)
+    if found is not None and found.form in ("binary", "fbrb"):
+        reader = "frostbitebundle" if found.form == "binary" else "frostbite15"
+        raise UnsupportedFrostbite(f"{root} holds {found.title}, which `{reader}` reads")
+    if ManifestInstall.is_manifest_install(root):
+        return ManifestInstall(root)
+    return LegacyInstall(root)
 
 
 # ---------------------------------------------------------------------------

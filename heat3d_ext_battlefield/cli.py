@@ -6,8 +6,10 @@ heat3d-battlefield-maps layouts  <level|all> [--game folder] [-o folder]
 heat3d-battlefield-maps identify <file>
 
 `levels` lists the levels of the installed Battlefield 6 (any Frostbite game
-whose `Data` holds a `layout.toc`), or the multiplayer levels of a Battlefield 4
-or Battlefield 1 folder given with --game, `level` writes one of them (or `all`)
+whose `Data` holds a `layout.toc`), or the multiplayer levels of a Battlefield V,
+4 or 1 folder given with --game, or the levels of a Battlefield 1942, Vietnam, 2
+or 2142 folder (Battlefield 3, Hardline, 2042, Bad Company 2 and Heroes too,
+untested: `games`), `level` writes one of them (or `all`)
 as a `.glb`, `layouts` writes what each of its game modes is played over
 (capture points, objectives, combat areas, spawns) as `<Level>.layouts.json`
 beside it (Battlefield 4 and 1),
@@ -100,15 +102,115 @@ GAME_ENV = "HEAT3D_BATTLEFIELD_GAME"
 def _legacy(install: Path):
     """A Battlefield 4 or Battlefield 1 install (`legacy`), or None for any other."""
     from .frostbite import UnsupportedFrostbite
-    from .legacy import LegacyInstall
+    from .legacy import open_install
 
     try:
-        return LegacyInstall(install)
+        return open_install(install)
     except UnsupportedFrostbite:
         return None
 
 
+def _game_label(install: Path) -> None:
+    """For a game this package has not been tried on, its name and that it is untested (`games.describe_install`)."""
+    from .games import UNTESTED_LABEL, describe_install
+
+    found = describe_install(install)
+    if found is not None and found[2]:
+        print(f"{found[0]} ({UNTESTED_LABEL})")
+
+
+def _level_folder(install: Path) -> str:
+    """The folder a game's levels are written to: `games` names it, else the install folder's name does."""
+    from heat3d_gamefiles import levelshome
+
+    from .games import describe_install
+
+    found = describe_install(install)
+    return found[1] if found is not None else levelshome.game_folder(install)
+
+
+def _other(install: Path):
+    """
+    A game read by none of the Frostbite superbundle readers, as (game, build):
+    Battlefield 1942 and Vietnam (`refractor1`), Battlefield 2, 2142 and Heroes
+    (`refractor2`), Bad Company 2 (`frostbite15`); None for any other. `game`
+    has `levels()`, `title`, `folder` and `untested`; `build(game, name,
+    textures, budget)` returns a `legacylevel.LegacyLevelModel`.
+    """
+    from .frostbite import UnsupportedFrostbite
+
+    try:
+        from .refractor1 import Refractor1Install, build_refractor1_level
+
+        game = Refractor1Install(install)
+        return game, lambda g, n, t, b: build_refractor1_level(g, n, textures=t, budget=b, log=lambda *_: None)
+    except UnsupportedFrostbite:
+        pass
+    try:
+        from .refractor2 import Refractor2Install, build_refractor2_level
+
+        game = Refractor2Install(install)
+        return game, lambda g, n, t, b: build_refractor2_level(g, n, textures=t, budget=b, log=lambda *_: None)
+    except UnsupportedFrostbite:
+        pass
+    from .frostbite15 import Bc2Install, build_bc2_level, is_bc2_install
+
+    if is_bc2_install(install):
+        return Bc2Install(install), lambda g, n, t, b: build_bc2_level(g, n, textures=t, budget=b)
+    return None
+
+
+def _other_levels(found, install: Path) -> int:
+    game, _build = found
+    _game_label(install)
+    levels = game.levels()
+    print(f"{len(levels)} levels of {game.title} in {install}")
+    # Bad Company 2 keys its levels in lower case; its folders keep the game's spelling.
+    shown = [value.name if isinstance(value, Path) else key for key, value in levels.items()]
+    for name in sorted(shown, key=str.lower):
+        print(f"  {name}")
+    return 0
+
+
+def _other_level(found, install: Path, args) -> int:
+    import time
+
+    from heat3d_gamefiles import levelshome
+
+    from .frostbite import UnsupportedFrostbite
+    from .legacylevel import BUDGET, write_legacy_level
+
+    game, build = found
+    _game_label(install)
+    names = sorted(game.levels(), key=str.lower) if args.level.lower() == "all" else [args.level]
+    if args.level.lower() == "all" and args.order:
+        wanted = [line.split()[-1].lower() for line in Path(args.order).read_text().splitlines() if line.strip()]
+        lower = {n.lower(): n for n in names}
+        names = [lower[w] for w in wanted if w in lower] + [n for n in names if n.lower() not in wanted]
+    failed = 0
+    for name in names:
+        start = time.time()
+        print(f"== {name}", flush=True)
+        try:
+            model = build(game, name, args.textures, args.detail_budget or BUDGET)
+            if args.out is not None and (len(names) > 1 or args.out.suffix.lower() != ".glb"):
+                out = args.out / f"{model.name}.glb"
+            else:
+                out = args.out or levelshome.default(f"{model.name}.glb", game.folder)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            write_legacy_level(model, out, game.folder)
+        except (UnsupportedFrostbite, ValueError, OSError) as exc:
+            print(f"   failed: {exc}", file=sys.stderr, flush=True)
+            failed += 1
+            continue
+        for key, value in model.report.items():
+            print(f"   {key}: {value:,}" if isinstance(value, int) else f"   {key}: {value}")
+        print(f"-> {out} ({out.stat().st_size / 1e6:,.0f} MB, {time.time() - start:,.0f} s)", flush=True)
+    return 1 if failed == len(names) else 0
+
+
 def _legacy_levels(game, install: Path) -> int:
+    _game_label(install)
     levels = game.multiplayer_levels()
     print(f"{len(levels)} multiplayer levels in {install}")
     for name, tocs in sorted(levels.items()):
@@ -125,7 +227,8 @@ def _legacy_level(game, install: Path, args) -> int:
     from .frostbite import UnsupportedFrostbite
     from .legacylevel import BUDGET, build_legacy_level, write_legacy_level
 
-    folder = levelshome.game_folder(install)
+    _game_label(install)
+    folder = _level_folder(install)
     if args.level.lower() == "all":
         names = sorted(game.multiplayer_levels())
         if args.order:
@@ -267,9 +370,13 @@ def _levels(args) -> int:
     if install is None:
         print(NOT_FOUND, file=sys.stderr)
         return 2
+    other = _other(install)
+    if other is not None:
+        return _other_levels(other, install)
     game = _legacy(install)
     if game is not None:
         return _legacy_levels(game, install)
+    _game_label(install)
     try:
         tables = level_sources(install)
     except UnsupportedFrostbite as exc:
@@ -292,10 +399,14 @@ def _level(args) -> int:
     if install is None:
         print(NOT_FOUND, file=sys.stderr)
         return 2
+    other = _other(install)
+    if other is not None:
+        return _other_level(other, install, args)
     game = _legacy(install)
     if game is not None:
         return _legacy_level(game, install, args)
-    out = args.out or levelshome.default(f"{Path(args.level).stem}.glb", levelshome.game_folder(install))
+    _game_label(install)
+    out = args.out or levelshome.default(f"{Path(args.level).stem}.glb", _level_folder(install))
     out.parent.mkdir(parents=True, exist_ok=True)
     try:
         model = build_level(
@@ -419,7 +530,7 @@ def parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("levels", help="list the levels of an installed Frostbite game")
     p.add_argument("--install", "--game", dest="install", type=Path, default=None,
-                   help=f"the game's folder (or set {GAME_ENV}); needed for Battlefield 4 and 1")
+                   help=f"the game's folder (or set {GAME_ENV}); needed for every game but Battlefield 6")
 
     p = sub.add_parser(
         "level", help="export a Frostbite level: its terrain backdrop and placed meshes"
@@ -430,7 +541,7 @@ def parser() -> argparse.ArgumentParser:
         help="the .glb (default: <level>.glb, in $HEAT3D_LEVELS/<game> when that is set)",
     )
     p.add_argument("--install", "--game", dest="install", type=Path, default=None,
-                   help=f"the game's folder (or set {GAME_ENV}); needed for Battlefield 4 and 1")
+                   help=f"the game's folder (or set {GAME_ENV}); needed for every game but Battlefield 6")
     p.add_argument(
         "--detail-budget",
         type=int,
@@ -504,7 +615,7 @@ def parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         metavar="FILE",
-        help="with `all` (Battlefield 4 and 1): a file of level names, one a line, to export first in that order",
+        help="with `all` (every game but Battlefield 6): a file of level names, one a line, to export first in that order",
     )
     p.add_argument(
         "--skip",

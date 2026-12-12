@@ -46,6 +46,14 @@ LAYOUTS = {
     "bf1": dict(slots=7, index_bytes=0x58, vertex_bytes=0x5C, guid=0x64, section=0x130,
                 material=0x10, material_index=0x18, counts=0x20, stride=0x30, elements=0x4C, streams=0x8C, sizes=0x9C),
 }
+#: Battlefield V keeps Battlefield 1's layout (every mesh of a level checked).
+LAYOUTS["bfv"] = LAYOUTS["bf1"]
+#: Battlefield 3 and Hardline: no public note gives their MeshSet offsets, so
+#: Battlefield 4's are taken (untested). A wrong offset does not misread
+#: quietly: the checks above (streams adding up to the stride, sections
+#: following each other, buffer sizes) refuse the mesh, and the level says so.
+LAYOUTS["bf3"] = LAYOUTS["bf4"]
+LAYOUTS["bfh"] = LAYOUTS["bf4"]
 
 #: Index formats as `frostbitemesh.INDEX_FORMATS` names them, by width.
 _INDEX_FORMAT = {2: 0x21, 4: 0x2E}
@@ -108,7 +116,9 @@ def inline_buffers(mesh: MeshSet, res: bytes, meta: bytes) -> dict[int, bytes]:
     if len(meta) < 8:
         return {}
     start, size = struct.unpack_from("<II", meta, 0)
-    if start + size != len(res):
+    # Battlefield V keeps a further block after the buffers; its length is the metadata's third word.
+    tail = struct.unpack_from("<I", meta, 8)[0] if len(meta) >= 12 else 0
+    if start + size != len(res) and not (size and start + size + tail == len(res)):
         return {}
     out = {}
     at = start

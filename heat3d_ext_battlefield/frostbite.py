@@ -8,20 +8,28 @@ the blob index, offset and length where its bytes actually live.
 
 The header that looks encrypted and is not
 ------------------------------------------
-A `.toc` opens with a 32-bit magic that decides what follows::
+A `.toc` opens with a 32-bit magic (the bytes `00 D1 CE nn`) that decides
+what follows. Every form has the same 556-byte header: the magic, a 292-byte
+signature, and 260 bytes of key::
 
-    0x00CED100   plain; the tree starts immediately
-    0x01CED100   signed; a 556-byte header, then the tree in the clear
-    0x03CED100   obfuscated; the payload is XORed
+    0x01CED100   signed; the tree in the clear after the header
+    0x03CED100   signed, the key left empty; the tree in the clear after it
+    0x00CED100   obfuscated; the bytes after the header are XORed with the key
 
-The middle one is what current Battlefield ships, and the high-entropy bytes
-after the magic are a signature, not ciphertext — the tree begins in plain sight
-at offset 556. Treating the whole file as encrypted because its first kilobyte
-looks random is the easy mistake here, and it is wrong.
+The first is what Battlefield 1 and 6 ship, the second Battlefield 4 (both
+read off their files), and the high-entropy bytes after the magic are a
+signature, not ciphertext — the tree begins in plain sight at offset 556.
+Treating the whole file as encrypted because its first kilobyte looks random
+is the easy mistake here, and it is wrong.
 
-The third is XOR obfuscation with the key carried in the file's own header. No
-file on hand uses it, so it is detected and reported rather than implemented
-against nothing.
+The third is Battlefield 3's, from public format notes, not yet checked
+against the game: byte `i` after the header is XORed with key byte `i % 257`
+(the key's last three bytes are unused) and with 0x7B. The same notes give
+Battlefield 3 that scheme under the first magic too; a file under the first
+magic is therefore read in the clear when it reads that way, and XORed only
+when it does not and the XORed bytes do (see `clear_body`). A key of 0x7B
+bytes XORs to nothing, so the two readings agree wherever the notes and the
+shipped files of the later games meet.
 
 The tree
 --------
@@ -80,13 +88,20 @@ import struct
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
+
 #: Magic values, and what each says about the payload.
-MAGIC_PLAIN = 0x00CED100
+MAGIC_OBFUSCATED = 0x00CED100
 MAGIC_SIGNED = 0x01CED100
-MAGIC_OBFUSCATED = 0x03CED100
+MAGIC_SIGNED_CLEAR = 0x03CED100
 
 #: A signed header is this long; the tree begins after it.
 SIGNED_HEADER = 556
+#: Where the key starts in the header, how many of its bytes are used, and
+#: the constant every key byte is XORed with (public format notes).
+XOR_KEY_AT = 296
+XOR_KEY_USED = 257
+XOR_CONSTANT = 0x7B
 
 #: DbObject field types. The low five bits of a type byte select one of these;
 #: bit 7 means the field is anonymous and carries no name.
@@ -138,8 +153,8 @@ class TocInfo:
     @property
     def kind(self) -> str:
         return {
-            MAGIC_PLAIN: "plain",
             MAGIC_SIGNED: "signed",
+            MAGIC_SIGNED_CLEAR: "signed",
             MAGIC_OBFUSCATED: "obfuscated",
         }.get(self.magic, f"unknown(0x{self.magic:08X})")
 
@@ -198,19 +213,95 @@ def read_header(data: bytes, name: str = "toc") -> TocInfo:
         raise UnsupportedFrostbite(f"{name} is too small to be a table of contents")
     (magic,) = struct.unpack_from("<I", data, 0)
 
-    if magic == MAGIC_PLAIN:
-        return TocInfo(magic, 0)
-    if magic == MAGIC_SIGNED:
+    if magic in (MAGIC_SIGNED, MAGIC_SIGNED_CLEAR, MAGIC_OBFUSCATED):
+        if len(data) < SIGNED_HEADER and magic == MAGIC_OBFUSCATED:
+            raise UnsupportedFrostbite(f"{name} is too short to hold the header its magic declares")
         return TocInfo(magic, SIGNED_HEADER)
-    if magic == MAGIC_OBFUSCATED:
-        raise UnsupportedFrostbite(
-            f"{name} is XOR-obfuscated. That form is not implemented, because no "
-            "file here uses it and guessing at a layout with nothing to check it "
-            "against is worse than declining."
-        )
     raise UnsupportedFrostbite(
         f"{name} has magic 0x{magic:08X}, which is not a Frostbite table of contents"
     )
+
+
+def xor_key(header: bytes) -> bytes:
+    """The bytes an obfuscated file's body is XORed with, from its header: `XOR_KEY_USED` of them."""
+    if len(header) < XOR_KEY_AT + XOR_KEY_USED:
+        raise UnsupportedFrostbite("the header is too short to hold a key")
+    key = np.frombuffer(header, np.uint8, XOR_KEY_USED, XOR_KEY_AT)
+    return (key ^ XOR_CONSTANT).tobytes()
+
+
+def xor_body(body: bytes, key: bytes) -> bytes:
+    """`body` XORed with `key` repeated (its own inverse)."""
+    if not body:
+        return b""
+    data = np.frombuffer(body, np.uint8)
+    reps = -(-len(body) // len(key))
+    pad = np.tile(np.frombuffer(key, np.uint8), reps)[: len(body)]
+    return (data ^ pad).tobytes()
+
+
+def looks_clear(body: bytes) -> bool:
+    """
+    Whether the bytes after a header read as content: a catalogue's `Nyan`
+    run, a binary table's 60-byte header word, or a DbObject container that
+    ends in its terminating zero within the file.
+    """
+    if body[:4] == b"Nyan":
+        return True
+    if len(body) >= 4 and struct.unpack_from(">I", body, 0)[0] == BINARY_HEADER:
+        return True
+    if not body or body[0] & 0x1F not in (T_OBJECT, T_LIST):
+        return False
+    cursor = _Cursor(body, 1)
+    try:
+        length = cursor.varint()
+    except UnsupportedFrostbite:
+        return False
+    end = cursor.at + length
+    return 0 < length and end <= len(body) and body[end - 1] == 0
+
+
+def clear_body(data: bytes, name: str = "file") -> bytes:
+    """
+    A signed or obfuscated file's contents after its 556-byte header, in the
+    clear; a file without the header as it is.
+
+    Under the obfuscated magic the body is XORed with the header's key (if
+    the XORed bytes do not read as content and the stored ones do, they are
+    taken as stored). Under the signed magic it is read as stored unless that
+    does not read as content and the XORed bytes do - Battlefield 3's files,
+    by the public notes. Under the empty-key magic it is always as stored.
+    """
+    if len(data) < SIGNED_HEADER or data[:3] != b"\x00\xd1\xce":
+        return data
+    body = data[SIGNED_HEADER:]
+    form = data[3]
+    if form == 0x03 or form not in (0x00, 0x01):
+        return body
+    key = xor_key(data)
+    if not any(key):
+        return body
+    if form == 0x01:
+        if looks_clear(body):
+            return body
+        decoded = xor_body(body, key)
+        return decoded if looks_clear(decoded) else body
+    decoded = xor_body(body, key)
+    if looks_clear(decoded) or not looks_clear(body):
+        return decoded
+    return body
+
+
+def obfuscate(body: bytes, key_bytes: bytes, magic: int = MAGIC_OBFUSCATED) -> bytes:
+    """
+    A file in the obfuscated form: the header (magic, a zero signature,
+    `key_bytes` as stored, 260 of them) and `body` XORed with the key. The
+    inverse of `clear_body`, for building test files.
+    """
+    if len(key_bytes) != SIGNED_HEADER - XOR_KEY_AT:
+        raise ValueError("the key area is 260 bytes")
+    header = struct.pack("<I", magic).ljust(XOR_KEY_AT, b"\x00") + key_bytes
+    return header + xor_body(body, xor_key(header))
 
 
 def _read_value(cursor: _Cursor, type_id: int):
@@ -281,7 +372,8 @@ def parse_toc(path: str | Path) -> tuple[TocInfo, object]:
     path = Path(path)
     data = path.read_bytes()
     info = read_header(data, path.name)
-    cursor = _Cursor(data, info.payload_offset)
+    body = clear_body(data, path.name)
+    cursor = _Cursor(body, 0)
 
     type_byte = cursor.u8()
     if type_byte & 0x1F != T_OBJECT:

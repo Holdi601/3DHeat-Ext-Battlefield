@@ -47,7 +47,7 @@ import numpy as np
 
 from .frostbite import UnsupportedFrostbite
 from .frostbitelevel import CINEMATIC, COLOURS, EFFECTS, LARGEST, LIGHTING, category
-from .legacy import LegacyInstall
+from .legacy import LegacyInstall, open_install
 from .legacyebx import Import, Partition, Ref, read_partition
 
 MESHSET = 0x49B156D4
@@ -555,7 +555,7 @@ def build_legacy_level(install: str | Path | LegacyInstall, level: str, budget: 
     from .frostbitelevel import place
     from .legacyterrain import chunk_table
 
-    game = install if isinstance(install, LegacyInstall) else LegacyInstall(install)
+    game = install if isinstance(install, LegacyInstall) else open_install(install)
     world = World(game, level)
     root_name = level_root(world)
     root = world.partition(root_name)

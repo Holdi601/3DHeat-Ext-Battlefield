@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.11.0
+
+- Battlefield V levels (`levels --game`, `level <name>|all --game`): its install keeps no table per level, so the
+  bundle manifest `Data/layout.toc` names is read (`manifest.py`): every file of the install, every bundle by the hash
+  of its name, the shared chunks. A level's bundles are its superbundle's and those of the sub-levels its
+  partitions name. Partitions, meshes, terrain (with its colour map) and textures as Battlefield 1's; the multiplayer
+  levels and Firestorm's are listed, the weekly and faction-swap copies are not.
+- Battlefield 1942 (with its expansions) and Battlefield Vietnam levels (`refractor1.py`): the `.rfa` archives
+  (LZO1X segments, `rfa.py`), the levels' and objects' scripts run (`refractorcon.py`), the StandardMesh files with
+  their colour maps, the heightmap and the sea; trees as cones the size of the tree.
+  `tools/probe_refractor1_ground.py` checks the terrain's layout against the placed objects.
+- Battlefield 2 and Battlefield 2142 levels (`refractor2.py`, `staticmesh.py`): the zip archives the mod mounts, the
+  static and bundled meshes with their colour maps, the 3 x 3 cluster of heightmaps with the level's colour map, the
+  sea. `tools/probe_refractor2_ground.py` checks the terrain against the spawns and the placed objects.
+- Battlefield Heroes is read as Battlefield 2 is, untested.
+- The app finds Battlefield V (as it finds 4 and 1) and Battlefield 2142, 2, Vietnam and 1942 where their installers
+  put them, and extracts their levels with their colour maps (levels only: no catalogue or vehicle models for them).
+- Battlefield 3, Battlefield Hardline, Battlefield 2042 and Battlefield: Bad Company 2 in `levels` and `level`,
+  untested (written from public format notes; the tool prints `untested - needs the game installed`): Battlefield 3's
+  XOR-obfuscated tables, Hardline on Battlefield 4's readers, 2042 on Battlefield 6's, and Bad Company 2's `.fbrb`
+  archives, binary DBX partitions, MeshData and heightfields (`frostbite15`). `games.describe_install` names the game
+  in a folder, its level folder and whether it is untested.
+- The signed table magics: `00 D1 CE 03` is Battlefield 4's signed form with an empty key (read in the clear, as
+  `legacy` always did); `00 D1 CE 00` is the obfuscated one.
+
 ## 0.10.1
 
 - The app's `extract` says when an id names no map or content instead of only "nothing to extract" (map ids

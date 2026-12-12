@@ -46,7 +46,7 @@ options:
   -h, --help            show this help message and exit
   --install, --game INSTALL
                         the game's folder (or set HEAT3D_BATTLEFIELD_GAME); needed for
-                        Battlefield 4 and 1
+                        every game but Battlefield 6
 ```
 
 ## `level`
@@ -70,7 +70,7 @@ options:
                         that is set)
   --install, --game INSTALL
                         the game's folder (or set HEAT3D_BATTLEFIELD_GAME); needed for
-                        Battlefield 4 and 1
+                        every game but Battlefield 6
   --detail-budget DETAIL_BUDGET
                         a ceiling on triangles; the costliest meshes drop to coarser
                         levels of detail until it fits (default: every copy at its
@@ -96,8 +96,8 @@ options:
   --ground-spacing METRES
                         the terrain heightfield's finest spacing (default 4; 0 leaves
                         it out)
-  --order FILE          with `all` (Battlefield 4 and 1): a file of level names, one a
-                        line, to export first in that order
+  --order FILE          with `all` (every game but Battlefield 6): a file of level
+                        names, one a line, to export first in that order
   --skip TEXT           leave out static model groups whose partition name contains
                         TEXT (repeatable)
 ```
