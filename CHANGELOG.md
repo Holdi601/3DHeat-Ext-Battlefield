@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.10.1
+
+- The app's `extract` says when an id names no map or content instead of only "nothing to extract" (map ids
+  already match in any case since 0.10.0). Outputs unchanged (no new extract needed).
+
 ## 0.10.0
 
 - Vehicles carry their camouflage as the game paints it (`models`): Battlefield 4 lays the pattern (`gameplay/camo/*`,
