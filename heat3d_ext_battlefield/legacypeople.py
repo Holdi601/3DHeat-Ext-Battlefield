@@ -37,7 +37,7 @@ from .legacy import LegacyLevel
 from .legacyanim import Poses, bank_skeleton, level_banks
 from .legacyebx import Import, Ref
 from .legacygear import VehicleLooks, Vehicles
-from .legacymesh import LAYOUTS, read_meshset
+from .legacymesh import INLINE_ALIGN, LAYOUTS, inline_buffers, read_meshset
 from .soldiergear import pretty
 
 #: Where a mesh section keeps its joint palette (pointer to u16s) and how many it lists (u8).
@@ -59,7 +59,7 @@ ALL_METAL = re.compile(r"maxim", re.I)
 #: The animation that holds where a weapon's own parts stand.
 WEAPON_POSE = "IK_NoAddon_StandPose"
 #: Pieces that hang on the head as a whole (their vertices name no joints).
-ON_HEAD = re.compile(r"head|helm|hat|cap|face|mask|goggle|glasses", re.I)
+ON_HEAD = re.compile(r"head|helm|hat|cap(?!e)|face|mask|goggle|glasses", re.I)
 #: Sections that are not the soldier as others see him.
 SKIP = re.compile(r"shadow|zonly|_1p(_|$)|proxy|eyelash|hair_?card", re.I)
 
@@ -101,6 +101,29 @@ def influences(section, buffers: bytes, palette: np.ndarray, name: str) -> tuple
     b, w = np.hstack(bones), np.hstack(weights)
     inside = b < len(palette)
     return palette[np.where(inside, b, 0)], np.where(inside, w, 0)
+
+
+def drape(cloth: np.ndarray, body: list[tuple], moves: np.ndarray, near: int = 12) -> np.ndarray:
+    """Cloth the game simulates (coat tails, capes: no joints of its own), hung on the pose: each vertex moves as the
+    skinned clothes nearest to it at rest do. `body`: (rest positions, joints, weights) of each of them."""
+    k = max(j.shape[1] for _v, j, _w in body)
+    pad = lambda x: np.pad(x, ((0, 0), (0, k - x.shape[1])))  # noqa: E731
+    v = np.concatenate([p for p, _j, _w in body])
+    joints = np.concatenate([pad(j) for _p, j, _w in body])
+    weights = np.concatenate([pad(np.asarray(w, np.float64)) for _p, _j, w in body])
+    use = np.flatnonzero(weights.sum(1) > 0)[:: max(1, len(v) // 20_000)]
+    v, joints, weights = v[use].astype(np.float32), joints[use], weights[use] / weights[use].sum(1, keepdims=True)
+    out = np.empty_like(cloth)
+    near = min(near, len(v))
+    for at in range(0, len(cloth), 512):
+        p = cloth[at : at + 512]
+        d = ((p[:, None].astype(np.float32) - v[None]) ** 2).sum(2)
+        i = np.argpartition(d, near - 1, 1)[:, :near]
+        share = 1 / (np.take_along_axis(d, i, 1) + 1e-4)
+        w = weights[i] * (share / share.sum(1, keepdims=True))[..., None]
+        m = np.einsum("vnk,vnkij->vij", w, moves[joints[i]][..., :3, :])
+        out[at : at + 512] = np.einsum("vij,vj->vi", m[..., :3], p) + m[..., 3]
+    return out
 
 
 def weapon_pose(bank) -> dict[str, np.ndarray]:
@@ -393,7 +416,9 @@ class LegacySoldiers:
             self._looks[id(vs)] = PeopleLooks(vs)
         return self._looks[id(vs)]
 
-    def _buffers(self, vs: Vehicles, lod):
+    def _buffers(self, vs: Vehicles, lod, inline: bytes | None = None):
+        if lod.chunk == bytes(16) and inline is not None:
+            return inline
         ce = vs.sb.chunks.get(lod.chunk) or self.install.any_chunk(lod.chunk)
         if ce is None:
             raise UnsupportedFrostbite("its buffers are in no chunk the install has")
@@ -406,11 +431,12 @@ class LegacySoldiers:
 
         res = self.install.payload(vs.sb.res[mesh])
         ms, lists = read_meshset(res, self.generation, mesh), palettes(res, self.generation)
+        inside = inline_buffers(ms, res, vs.sb.res[mesh].res_meta or b"", INLINE_ALIGN.get(self.generation, 1))
         out = []
         for k, lod in enumerate(ms.lods):
             try:
-                buf = self._buffers(vs, lod)
-                sections = decode_sections(lod, buf, mesh)
+                buf = self._buffers(vs, lod, inside.get(k))
+                sections = decode_sections(lod, buf, mesh, inline=k in inside)
             except UnsupportedFrostbite:
                 if not out:
                     raise
@@ -423,12 +449,17 @@ class LegacySoldiers:
                 v = np.asarray(g.positions, np.float64)
                 inf = influences(s, buf, lists[k][g.index], mesh) if moves is not None else None
                 if inf is not None:
+                    if not out:
+                        self._skinned.append((v, np.clip(inf[0], 0, len(moves) - 1), inf[1]))
                     v = skin(v, np.clip(inf[0], 0, len(moves) - 1), inf[1], moves)
                 elif hold is None:
-                    if not ON_HEAD.search(mesh.rsplit("/", 1)[-1]):
-                        continue  # simulated cloth: moved by the game alone
-                    head = moves[self._stage[0].at["Head"]]
-                    v = v @ head[:3, :3].T + head[:3, 3]
+                    if ON_HEAD.search(mesh.rsplit("/", 1)[-1]):
+                        head = moves[self._stage[0].at["Head"]]
+                        v = v @ head[:3, :3].T + head[:3, 3]
+                    elif self._skinned:
+                        v = drape(v, self._skinned, moves)
+                    else:
+                        continue
                 if hold is not None:
                     v = v @ hold[:3, :3].T + hold[:3, 3]
                 f = np.asarray(g.faces, np.int64).reshape(-1, 3)
@@ -463,8 +494,9 @@ class LegacySoldiers:
     def _wearing(self, d: dict, moves: np.ndarray, notes: list[str]) -> tuple[list, list]:
         """(parts: per mesh its levels, materials) of the soldier and his weapon."""
         world = moves[1]
+        self._skinned = []  # the clothes with joints, at rest: what the cloth without them hangs on, so it comes last
         parts, materials = [], []
-        jobs = [(d["source"], [m for m, _h in d["pieces"]], None), (self.arms, d["rifle"], world[self._stage[0].at[WEAPON_JOINT]])]
+        jobs = [(d["source"], sorted((m for m, _h in d["pieces"]), key=lambda m: "cloth" in m.rsplit("/", 1)[-1]), None), (self.arms, d["rifle"], world[self._stage[0].at[WEAPON_JOINT]])]
         for vs, meshes, hold in jobs:
             looks = self._look(vs)
             if looks is not None:

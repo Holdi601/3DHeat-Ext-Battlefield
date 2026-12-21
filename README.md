@@ -228,9 +228,8 @@ target:
 A soldier is one body at three levels of detail with the game's cloth colours
 and camouflage, and carries a `rig` (where his hips, knees, shoulders, elbows,
 neck and head are), so the viewer makes him walk, crouch, lie down and aim.
-Battlefield 1's coat tails and capes are cloth the game simulates from data
-that is not in the install's files as meshes; those soldiers stand without
-them, and gas masks are left off. In Battlefield 6 the operators' display names
+Coat tails, capes and scarves the game moves by simulation hang with the
+clothes next to them; gas masks are left off. In Battlefield 6 the operators' display names
 are not in the tables this tool reads: they go by the game's own code names.
 
 ```bash

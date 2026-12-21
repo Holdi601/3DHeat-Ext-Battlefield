@@ -238,6 +238,25 @@ def test_skinning_mixes_the_joints_by_their_weights():
     np.testing.assert_allclose(v[:, 1], [0, 1, 0])
 
 
+def test_simulated_cloth_hangs_with_the_clothes_next_to_it():
+    """Coat tails and capes name no joints: each vertex goes with what is skinned nearest to it."""
+    m = np.tile(np.eye(4), (2, 1, 1))
+    m[1, :3, 3] = [0, 0, 1]
+    ys = np.linspace(0, 1, 40)
+    left = np.stack([np.full(40, -0.5), ys, np.zeros(40)], 1)
+    body = [(left, np.zeros((40, 1), int), np.full((40, 1), 255)),
+            (left * [-1, 1, 1], np.tile([1, 0], (40, 1)), np.tile([255, 0], (40, 1)))]
+    got = legacy.drape(np.array([[-0.52, 0.5, 0], [0.52, 0.5, 0], [0, 0.5, 0]]), body, m)
+    np.testing.assert_allclose(got[0], [-0.52, 0.5, 0], atol=0.01)
+    np.testing.assert_allclose(got[1], [0.52, 0.5, 1], atol=0.01)
+    assert 0.3 < got[2][2] < 0.7  # between the two: half way
+
+
+def test_a_cape_is_no_cap():
+    assert legacy.ON_HEAD.search("uk_field_cap_mesh") and legacy.ON_HEAD.search("fr_headgear_mesh")
+    assert not legacy.ON_HEAD.search("uk_support_capecloth_mesh")
+
+
 def test_the_figure_faces_forward_with_its_left_on_the_left():
     """Frostbite's x is the left, z the front; the figure's x is the front, -z the left."""
     np.testing.assert_allclose(people.to_frame(np.array([[1.0, 2.0, 3.0]])), [[3, 2, -1]])

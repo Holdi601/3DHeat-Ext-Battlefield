@@ -4,7 +4,8 @@
 
 - `models` writes the soldiers of Battlefield 6 (every operator), Battlefield 4 (US, RU, CN by class) and Battlefield 1
   (every army by class) beside the vehicles, `models --soldiers` only them: body, head, headgear, vest and pack with
-  the game's colours and camouflage, a weapon of the class in the hands, posed as the game holds it, three levels of
+  the game's colours and camouflage, a weapon of the class in the hands, posed as the game holds it, simulated cloth
+  (Battlefield 1's greatcoats, capes, scarves) hung with the clothes next to it, three levels of
   detail and a `rig`, so the viewer makes them walk, crouch, lie and aim. `catalog` lists them (kind `man`).
   Readers: the animation banks and skeletons (`frostbitepose.py`, `legacyanim.py`), the characters
   (`frostbitepeople.py`, `legacypeople.py`).
