@@ -605,6 +605,63 @@ def test_check_new_status_file(tmp_path, capsys, quiet):
     assert games[1]["found"] is False
 
 
+def test_items_are_read_again_only_after_a_change(tmp_path, capsys, quiet):
+    game = make_game(tmp_path)
+    spec = content_spec(game)
+    g, reads = spec.games[0], []
+    real = g.catalog_items
+    g.catalog_items = lambda root: (reads.append(1), real(root))[1]
+
+    def look() -> dict:
+        _, out = run(spec, "check-new", "--json", capsys=capsys)
+        return json.loads(out)["games"][0]["items"]
+
+    first = look()
+    assert look() == first and first["new_count"] == 3 and len(reads) == 1  # nothing changed: not read again
+    (game / "catalog" / "items.txt").write_text("vehicle:t1\nvehicle:t2\nvehicle:t3\nweapon:w1")
+    assert look()["new_count"] == 4 and len(reads) == 2  # its files changed
+    (game / "build.txt").write_text("101")
+    look()
+    assert len(reads) == 3  # another build of the game
+    spec.version = "1.0.1"
+    look()
+    assert len(reads) == 4  # another version of the tool may read more
+    # Neither a build nor files to go by: read every time.
+    g.build, g.contents = None, None
+    look(), look()
+    assert len(reads) == 6
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows priorities")
+def test_low_priority_keeps_the_memory():
+    """Low priority without the background mode, which holds a process to 32 MB of memory (page faults without end)."""
+    import subprocess
+    import sys
+
+    code = f"""
+import ctypes, importlib, sys
+from ctypes import wintypes as w
+sys.path.insert(0, {str(ROOT)!r})
+importlib.import_module({PKG + ".app.guard"!r}).lower_priority()
+k = ctypes.windll.kernel32
+k.GetCurrentProcess.restype = w.HANDLE
+k.GetPriorityClass.argtypes = [w.HANDLE]
+class M(ctypes.Structure):
+    _fields_ = [("cb", w.DWORD), ("faults", w.DWORD), *[(n, ctypes.c_size_t) for n in
+                ("peak", "ws", "a", "b", "c", "d", "e", "f")]]
+k.K32GetProcessMemoryInfo.argtypes = [w.HANDLE, ctypes.POINTER(M), w.DWORD]
+big = bytearray(96 << 20)
+for i in range(0, len(big), 4096):
+    big[i] = 1
+m = M(cb=ctypes.sizeof(M))
+k.K32GetProcessMemoryInfo(k.GetCurrentProcess(), ctypes.byref(m), m.cb)
+print(k.GetPriorityClass(k.GetCurrentProcess()), m.ws >> 20)
+"""
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60, check=True).stdout
+    klass, ws = map(int, out.split())
+    assert klass == 0x40 and ws >= 90, out
+
+
 def test_check_new_auto_extract_is_additive_only(tmp_path, capsys, quiet):
     game = make_game(tmp_path, maps=("alpha",))
     spec = content_spec(game)

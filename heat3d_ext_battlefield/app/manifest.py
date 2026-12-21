@@ -44,6 +44,8 @@ from .spec import GameSpec, MapSource
 NAME = ".heat3d-extract.json"
 STATES = ("new", "changed", "outdated", "current", "missing")
 CONTENT = "content:"
+#: What the install's items were read from last time, and the items (`install_items`): `<levels>/.heat3d-status/<id>.items.json`.
+ITEMS_FILE = ".heat3d-status/{}.items.json"
 #: At most this many item ids per kind in `items.new` (the counts are always complete).
 ITEM_IDS = 50
 #: A source modified this close to (or after) its record is hashed even when size and time match.
@@ -290,7 +292,44 @@ def item_diff(install: dict[str, list[str]] | None, extracted: dict[str, list[st
             "new": new, "new_count": new_count, "gone_count": gone_count}
 
 
-def game_status(g: GameSpec, game: Path | None, levels: Path, extractor: str) -> dict:
+def install_items(g: GameSpec, game: Path, levels: Path, extractor: str, version: str, build: str | None,
+                  contents: list[MapSource]) -> dict[str, list[str]]:
+    """The items the install holds, read again only when the game or the tool changed: reading them parses the game's
+    whole item lists, which cost most of a check that found nothing new."""
+    seen = []
+    for s in sorted({str(s) for c in contents for s in c.sources}):
+        try:
+            st = os.stat(s)
+        except OSError:
+            continue
+        seen.append([s, st.st_size, st.st_mtime_ns])
+    if not seen and build is None:
+        return g.catalog_items(game) or {}  # nothing says whether it changed
+    key = hashlib.sha256(json.dumps([version, str(game), build, seen]).encode("utf-8")).hexdigest()
+    f = Path(levels) / ITEMS_FILE.format(extractor)
+    try:
+        kept = json.loads(f.read_text(encoding="utf-8"))
+        kept = kept if isinstance(kept, dict) else {}
+    except (OSError, ValueError):
+        kept = {}
+    last = kept.get(g.key)
+    if isinstance(last, dict) and last.get("key") == key and isinstance(last.get("items"), dict):
+        return last["items"]
+    items = {str(k): sorted({str(i) for i in v}) for k, v in (g.catalog_items(game) or {}).items()}
+    if not items:
+        return items
+    kept[g.key] = {"key": key, "items": items}
+    try:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        tmp = f.with_name(f"{f.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(kept), encoding="utf-8")
+        os.replace(tmp, f)
+    except OSError:
+        pass
+    return items
+
+
+def game_status(g: GameSpec, game: Path | None, levels: Path, extractor: str, version: str = "") -> dict:
     """The state of every map of one game, as `status --json` reports it (plus the sources, for extract)."""
     out = Path(levels) / g.subdir if g.subdir else Path(levels)
     doc: dict = {"game": g.key, "label": g.label, "found": game is not None, "build": None, "maps": [],
@@ -298,6 +337,7 @@ def game_status(g: GameSpec, game: Path | None, levels: Path, extractor: str) ->
                  "items": item_diff({}, {}), "build_changed": False}
     states: list[MapState] = []
     cstates: list[MapState] = []
+    contents: list[MapSource] = []
     if game is not None:
         if g.build is not None:
             try:
@@ -322,7 +362,7 @@ def game_status(g: GameSpec, game: Path | None, levels: Path, extractor: str) ->
                     cstates.append(MapState(cid, cid, "missing", e.get("extractor_version"), kind=str(e.get("kind") or "content")))
         if g.catalog_items is not None:
             try:
-                install = g.catalog_items(game) or {}
+                install = install_items(g, game, Path(levels), extractor, version, doc["build"], contents)
                 done = (g.extracted_items(out) if g.extracted_items is not None else catalog_file_items(out)) or {}
                 doc["items"] = item_diff(install, done)
             except Exception as e:  # a catalogue that cannot be read: no item numbers, said why

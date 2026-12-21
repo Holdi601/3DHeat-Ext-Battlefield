@@ -63,7 +63,7 @@ class Model:
         self.levels = paths.levels_dir()
         self.found = game_folders(self.spec)
         self.checks = standard_checks(self.spec, self.found, self.levels)
-        self.status = [game_status(g, self.found.get(g.key), self.levels, self.spec.id)
+        self.status = [game_status(g, self.found.get(g.key), self.levels, self.spec.id, self.spec.version)
                        for g in self.spec.games if g.maps is not None or g.contents is not None]
 
     def problems(self) -> list:

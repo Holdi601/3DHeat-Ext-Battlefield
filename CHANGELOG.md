@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- `check-new` (the look for new content while you play or work) no longer holds itself to 32 MB of memory: it spent
+  most of its time fetching its own pages again. It runs at idle priority with low disk priority instead.
+- The items an install holds (vehicles, weapons) are read again only when the game's build, its files or this tool
+  changed: a look that finds nothing new takes well under a second instead of twelve.
+
 ## 0.11.0
 
 - Battlefield V levels (`levels --game`, `level <name>|all --game`): its install keeps no table per level, so the

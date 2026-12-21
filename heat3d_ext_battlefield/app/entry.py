@@ -94,7 +94,7 @@ def status_doc(spec: Spec, game_key: str | None = None) -> dict:
     for g in spec.games:
         if game_key and g.key != game_key:
             continue
-        s = game_status(g, found.get(g.key), levels, spec.id)
+        s = game_status(g, found.get(g.key), levels, spec.id, spec.version)
         s.pop("_states", None)
         s.pop("_content_states", None)
         games.append(s)
@@ -119,7 +119,7 @@ def _jobs(spec: Spec, levels: Path, found: dict, *, game_key: str | None, ids: l
                 say(f"{g.label} not found")
             continue
         searched = True
-        st = game_status(g, game, levels, spec.id)
+        st = game_status(g, game, levels, spec.id, spec.version)
         if has_maps:
             for m in st["_states"]:
                 key = m.id.lower()
@@ -221,7 +221,7 @@ def _check_game(spec: Spec, g, game: Path | None, levels: Path, auto_extract: bo
         e["replace_content"] = [CONTENT + c.id for c in st["_content_states"] if c.state in ("changed", "outdated")]
 
     try:
-        st = game_status(g, game, levels, spec.id)
+        st = game_status(g, game, levels, spec.id, spec.version)
     except Exception as x:
         e["failed"].append({"id": "status", "detail": f"{type(x).__name__}: {x}"})
         return e
@@ -242,7 +242,7 @@ def _check_game(spec: Spec, g, game: Path | None, levels: Path, auto_extract: bo
     done, failed = run_jobs(spec, levels, jobs, lambda d: None, say)
     e["failed"] += failed
     try:
-        fill(game_status(g, game, levels, spec.id))
+        fill(game_status(g, game, levels, spec.id, spec.version))
     except Exception as x:
         e["failed"].append({"id": "status", "detail": f"{type(x).__name__}: {x}"})
     e["auto_extracted"] = done
@@ -489,11 +489,15 @@ def main(spec: Spec, argv: list[str] | None = None, apply_source=None) -> int:
         except OSError as e:  # the status file could not be written
             print(f"check-new: {type(e).__name__}: {e}", file=sys.stderr)
             return 1
-        if a.json:
-            print(json.dumps(doc))
-        else:
-            for e in doc["games"]:
-                print(_check_line(e))
+        try:
+            if a.json:
+                print(json.dumps(doc), flush=True)
+            else:
+                for e in doc["games"]:
+                    print(_check_line(e), flush=True)
+        except OSError:  # whoever asked is gone; the status file has the answer (no error window about it)
+            sys.stdout = open(os.devnull, "w")
+            return 1
         return 0
     if head == "extract":
         ap = argparse.ArgumentParser(prog=f"{spec.id} extract")
