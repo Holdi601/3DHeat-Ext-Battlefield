@@ -127,6 +127,24 @@ def section_influences(section, buffers: bytes, name: str) -> tuple[np.ndarray, 
     return np.where(b & 0x8000, -1 - (b & 0x7FFF), b), np.hstack(weights)
 
 
+#: The maps every eye is made of: the white of the eye, and an iris that fills its map to `IRIS_EDGE` of the half width.
+EYE_MAPS = ("common/characters/_shared/facerig/textures/t_eye_sclera_c", "common/characters/_shared/facerig/textures/t_eye_iris_brown_c")
+#: How wide the iris lies on the white's map (its radius, in the map's width), and in its own.
+IRIS_ON_EYE, IRIS_EDGE = 0.2, 0.41
+
+
+def eye_image(sclera: np.ndarray, iris: np.ndarray, side: int = 128) -> np.ndarray:
+    """An eyeball's colour map: the iris in the middle of the white, which the shader lays there from its own map."""
+    c = (np.arange(side) + 0.5) / side - 0.5
+    x, y = np.meshgrid(c, c)
+    at = lambda im, u, v: im[np.clip((v * im.shape[0]).astype(int), 0, im.shape[0] - 1),  # noqa: E731
+                             np.clip((u * im.shape[1]).astype(int), 0, im.shape[1] - 1), :3].astype(np.float32)
+    k = IRIS_EDGE / IRIS_ON_EYE
+    edge = np.clip((IRIS_ON_EYE - np.hypot(x, y)) * side / 2, 0, 1)[..., None]
+    out = at(sclera, x + 0.5, y + 0.5) * (1 - edge) + at(iris, x * k + 0.5, y * k + 0.5) * edge
+    return np.round(out).astype(np.uint8)
+
+
 class PeopleLooks(VehicleLooks):
     """The materials of characters and weapons: as a vehicle's, but a face's skin is the texture beside it (its shader
     block names none)."""
@@ -137,6 +155,15 @@ class PeopleLooks(VehicleLooks):
     def _material(self, mesh, name, block, default, made=None):
         from . import looks
 
+        if name.lower().startswith("eye") and self.links.colour_map(mesh, name, block) is None:
+            maps = [self._image(n) if n in self.links.headers else None for n in EYE_MAPS]
+            if all(m is not None for m in maps):
+                def eye():
+                    m = looks.textured("eye", eye_image(*maps), "paint", key="eye")
+                    m.update(roughness=0.2, metallic=0.0)
+                    return m
+
+                return self.unit.index(("eye",), eye)
         skin_map = self.skins.get(mesh) if name.lower().startswith("head") else None
         if skin_map is None and self.links.colour_map(mesh, name, block) is None:
             # A block that names no texture (a ghillie's net): the mesh's own, by its name.
@@ -165,6 +192,36 @@ def operators(names) -> list[str]:
 
 def code_name(operator: str) -> str:
     return re.sub(r"^cha\d+", "", operator)
+
+
+#: One look of a character's face, as a level's tables name it.
+FACE_LOOK = re.compile(r"^(common/characters/.+/cha\d+[a-z]+)/face/(face_\d+)/u_pf_\w+$")
+
+
+def lent_faces(level, ids) -> dict[str, tuple[str, str]]:
+    """{operator: (the folder of the character whose face he has, which look of it)} from a level's table, for the
+    `ids` given: what his own assets there refer to. A masked operator has none."""
+    from .frostbiteebx import partition_guid, read_partition
+
+    faces = {partition_guid(level.read(level.ebx[n].location)): (m.group(1), m.group(2))
+             for n in level.ebx for m in (FACE_LOOK.match(n),) if m}
+    out: dict[str, tuple[str, str]] = {}
+    for n in sorted(level.ebx):
+        m = re.match(re.escape(ROOT) + r"(cha\d+[a-z]+)/", n)
+        if m is None or m.group(1) not in ids or m.group(1) in out:
+            continue
+        for g, _i in read_partition(level.read(level.ebx[n].location), n).imports:
+            if g in faces:
+                out.setdefault(m.group(1), faces[g])
+    return out
+
+
+def skin_of(face: str, textures, look: str = "face_001") -> str | None:
+    """The skin of the face in folder `face` (`.../cha0009roar`): that look's, else the first there is."""
+    who = face.rsplit("/", 1)[-1]
+    looks = re.compile(re.escape(face) + rf"/face/face_\d+/textures/t_{who}_face_\d+_cs$")
+    own = f"{face}/face/{look}/textures/t_{who}_{look}_cs"
+    return own if own in textures else next((n for n in sorted(textures) if looks.match(n)), None)
 
 
 def rosters(cat, only: set[str]) -> tuple[dict[str, str], dict[str, str]]:
@@ -220,13 +277,17 @@ class Soldiers:
         self.ids = operators(self.cat.res)
         self.side: dict[str, str] = {}
         self.role: dict[str, str] = {}
+        self._faces: dict[str, tuple[str, str]] = {}
         for toc in sorted(Path(install).glob("Data/Win32/game/glaciermp/levels/mp_*/mp_*.toc")):
             try:
-                side, role = rosters(LevelCatalogue(toc), set(self.ids))
+                level = LevelCatalogue(toc)
+                side, role = rosters(level, set(self.ids))
+                faces = lent_faces(level, {w for w in self.ids
+                                           if f"{ROOT}{w}/face/_base/{w}_face_base_standard_mesh" not in self.cat.res})
             except (UnsupportedFrostbite, OSError, ValueError):
                 continue
             if side:
-                self.side, self.role = side, role
+                self.side, self.role, self._faces = side, role, faces
                 break
         self._render: dict[str, list[int]] = {}
 
@@ -273,10 +334,15 @@ class Soldiers:
                         "weapon": pretty(RIFLES[(side or "nato", carries)][0].rsplit("/", 1)[-1])})
         return out
 
+    def face(self, who: str) -> tuple[str, str]:
+        """(the folder of the character whose face he has, its look)."""
+        return self._faces.get(who, (f"{ROOT}{who}", "face_001"))
+
     def meshes(self, who: str) -> list[str]:
         base = f"{ROOT}{who}/"
         o = f"{base}set/{OUTFIT}/{who}_{OUTFIT}"
-        want = [f"{o}_mesh"] + [f"{o}_{w}_mesh" for w in WORN] + [f"{base}face/_base/{who}_{f}_mesh" for f in FACE]
+        face = self.face(who)[0]
+        want = [f"{o}_mesh"] + [f"{o}_{w}_mesh" for w in WORN] + [f"{face}/face/_base/{face.rsplit('/', 1)[-1]}_{f}_mesh" for f in FACE]
         return [n for n in want if n in self.cat.res]
 
     def rifle(self, carries: tuple[str, str]) -> list[str]:
@@ -380,8 +446,9 @@ class Soldiers:
             for lk in (looks, arm_looks):
                 lk.unit, lk.mesh, lk._sections = unit, None, {}
             who = d["id"]
-            skin_map = f"{ROOT}{who}/face/face_001/textures/t_{who}_face_001_cs"
-            looks.skins = ({n: skin_map for n in self.meshes(who)} if skin_map in looks.links.headers else {})
+            face, look = self.face(who)
+            skin_map = skin_of(face, looks.links.headers, look)
+            looks.skins = {n: skin_map for n in self.meshes(who)} if skin_map else {}
             materials = unit.items
         parts, notes = [], []
         for n in self.meshes(d["id"]):

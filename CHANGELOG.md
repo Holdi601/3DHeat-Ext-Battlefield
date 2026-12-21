@@ -7,6 +7,8 @@
   the game's colours and camouflage, a weapon of the class in the hands, posed as the game holds it, simulated cloth
   (Battlefield 1's greatcoats, capes, scarves) hung with the clothes next to it, three levels of
   detail and a `rig`, so the viewer makes them walk, crouch, lie and aim. `catalog` lists them (kind `man`).
+  Battlefield 6's operators without a face mesh of their own wear the one their level's table names; eyes have
+  their iris.
   Readers: the animation banks and skeletons (`frostbitepose.py`, `legacyanim.py`), the characters
   (`frostbitepeople.py`, `legacypeople.py`).
 - The app's "Vehicle models" are "Vehicle and soldier models"; a pack or catalogue from before is outdated, and the

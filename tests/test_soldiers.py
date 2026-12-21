@@ -382,6 +382,46 @@ def test_a_barrel_starts_at_the_magazine():
     assert people.barrel_shift(0.8, None, 0.4) == 0.0
 
 
+def test_the_iris_lies_in_the_middle_of_the_white():
+    white, iris = np.full((64, 64, 3), 200, np.uint8), np.zeros((64, 64, 3), np.uint8)
+    iris[..., 0] = 90
+    eye = people.eye_image(white, iris, 100)
+    assert eye[50, 50].tolist() == [90, 0, 0] and eye[50, 62].tolist() == [90, 0, 0]
+    assert eye[50, 75].tolist() == [200, 200, 200] and eye[5, 5].tolist() == [200, 200, 200]
+
+
+def test_the_first_look_of_a_face_is_its_skin():
+    f = "common/characters/sp/main/cha6004hawk"
+    t = {f"{f}/face/face_{k}/textures/t_cha6004hawk_face_{k}_cs": 0 for k in ("004", "003")}
+    assert people.skin_of(f, t).endswith("face_003_cs") and people.skin_of(f, t, "face_004").endswith("face_004_cs")
+    assert people.skin_of(f, {}) is None
+
+
+class FaceTable:
+    """What `lent_faces` asks of a table: its partitions, the first four bytes of each its guid."""
+
+    def __init__(self, files: dict[str, bytes]):
+        self.ebx = {n: type("E", (), {"location": n})() for n in files}
+        self.files = files
+
+    def read(self, n):
+        return self.files[n]
+
+
+def test_an_operator_without_a_face_has_the_one_his_assets_name(monkeypatch):
+    """Hawk's face is the campaign character's: his own folder holds none, and he stood there without a head."""
+    from heat3d_ext_battlefield import frostbiteebx as ebx
+
+    monkeypatch.setattr(ebx, "partition_guid", lambda b: b[:4])
+    monkeypatch.setattr(ebx, "read_partition", lambda b, _n: type("P", (), {"imports": [(b[k : k + 4], b"") for k in range(4, len(b), 4)]}))
+    sp = "common/characters/sp/main/cha6004hawk"
+    level = FaceTable({f"{sp}/face/face_003/u_pf_cha6004hawk_face_003": b"AAAA",
+                       "common/characters/mp/main/cha0045hawk/cd_cha0045hawk": b"CCCCZZZZAAAA",
+                       "common/characters/mp/main/cha0059itch/cd_cha0059itch": b"EEEEZZZZ",
+                       "common/characters/mp/main/cha0001a/cd_cha0001a": b"DDDDAAAA"})
+    assert people.lent_faces(level, {"cha0045hawk", "cha0059itch"}) == {"cha0045hawk": (sp, "face_003")}
+
+
 def soldiers6(side: dict, role: dict) -> people.Soldiers:
     s = object.__new__(people.Soldiers)
     s.ids, s.side, s.role = sorted({*side, "cha9z"}), side, role
