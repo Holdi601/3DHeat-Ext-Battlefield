@@ -635,16 +635,17 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--install", "--game", dest="install", type=Path, default=None,
                    help=f"the game's folder (or set {GAME_ENV})")
 
-    for verb, text in (("catalog", "write the vehicles, weapons and gadgets of Battlefield 6, 4 and 1 as a catalogue (<HEAT3D_LEVELS>/<game>/catalog.json)"),
-                       ("models", "write the vehicles' models of Battlefield 6, 4 and 1 as a local model pack "
+    for verb, text in (("catalog", "write the vehicles, weapons, gadgets and soldiers of Battlefield 6, 4 and 1 as a catalogue (<HEAT3D_LEVELS>/<game>/catalog.json)"),
+                       ("models", "write the vehicles' and soldiers' models of Battlefield 6, 4 and 1 as a local model pack "
                                   "(<HEAT3D_LEVELS>/model-packs/<game>/)")):
         p = sub.add_parser(verb, help=text)
         p.add_argument("-o", "--out", type=Path, default=None, help="the levels folder to write under (default $HEAT3D_LEVELS)")
         p.add_argument("--install", "--game", dest="install", type=Path, default=None,
                        help=f"the game's folder (default: every Battlefield 6, 4 and 1 installed; or set {GAME_ENV})")
         if verb == "models":
-            p.add_argument("--only", nargs="+", help="only the vehicles whose blueprint contains one of these words")
-            p.add_argument("--force", action="store_true", help="rewrite vehicles already written")
+            p.add_argument("--only", nargs="+", help="only the vehicles and soldiers whose name contains one of these words")
+            p.add_argument("--soldiers", action="store_true", help="only the soldiers, no vehicles")
+            p.add_argument("--force", action="store_true", help="rewrite models already written")
             p.add_argument("--no-textures", dest="textures", action="store_false",
                            help="shapes only: no colour maps and material colours")
 

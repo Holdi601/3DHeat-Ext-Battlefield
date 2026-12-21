@@ -1,7 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.12.0
 
+- `models` writes the soldiers of Battlefield 6 (every operator), Battlefield 4 (US, RU, CN by class) and Battlefield 1
+  (every army by class) beside the vehicles, `models --soldiers` only them: body, head, headgear, vest and pack with
+  the game's colours and camouflage, a weapon of the class in the hands, posed as the game holds it, three levels of
+  detail and a `rig`, so the viewer makes them walk, crouch, lie and aim. `catalog` lists them (kind `man`).
+  Readers: the animation banks and skeletons (`frostbitepose.py`, `legacyanim.py`), the characters
+  (`frostbitepeople.py`, `legacypeople.py`).
+- The app's "Vehicle models" are "Vehicle and soldier models"; a pack or catalogue from before is outdated, and the
+  normal extract adds the soldiers.
 - `check-new` (the look for new content while you play or work) no longer holds itself to 32 MB of memory: it spent
   most of its time fetching its own pages again. It runs at idle priority with low disk priority instead.
 - The items an install holds (vehicles, weapons) are read again only when the game's build, its files or this tool

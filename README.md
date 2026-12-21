@@ -139,8 +139,8 @@ Without pip, the tool finds GameFiles in `HEAT3D_GAMEFILES`, in `../../gamefiles
 | `levels --game FOLDER`, `level <level>\|all --game FOLDER` | Battlefield V, 4, 1 and 3: their multiplayer levels | [Battlefield V, 4, 1 and 3](https://holdi601.github.io/3DHeat-Ext-Battlefield/level-battlefield-older.html) |
 | `levels --game FOLDER`, `level <level>\|all --game FOLDER` | Battlefield 1942, Vietnam, 2 and 2142: their levels | [Battlefield 1942, Vietnam, 2 and 2142](https://holdi601.github.io/3DHeat-Ext-Battlefield/level-battlefield-refractor.html) |
 | `layouts <level>\|all --game FOLDER` | Battlefield 6, 4 and 1: each game mode's capture points, objectives, combat areas and spawns (each linked to its flag) as `<Level>.layouts.json` | [layouts](https://holdi601.github.io/3DHeat-Ext-Battlefield/layouts.html) |
-| `catalog [--game FOLDER]` | Battlefield 6, 4 and 1: every vehicle (name, class, side, the real vehicle), weapon and gadget as `<game>/catalog.json` | below |
-| `models [--game FOLDER] [--only WORD...] [--force] [--no-textures]` | Battlefield 6, 4 and 1: the vehicles' models as a local model pack, `model-packs/<game>/` | below |
+| `catalog [--game FOLDER]` | Battlefield 6, 4 and 1: every vehicle (name, class, side, the real vehicle), weapon, gadget and soldier as `<game>/catalog.json` | below |
+| `models [--game FOLDER] [--soldiers] [--only WORD...] [--force] [--no-textures]` | Battlefield 6, 4 and 1: the vehicles' and soldiers' models as a local model pack, `model-packs/<game>/` | below |
 | `identify <file>` | whether a file is a Frostbite table of contents, and what it holds | [identify](https://holdi601.github.io/3DHeat-Ext-Battlefield/identify.html) |
 
 ```bash
@@ -177,7 +177,7 @@ of mesh (per colour map with `--textures`), and `nav:walkable` with
 `--navmesh`. Load it in the viewer's **Background / level** panel
 ([loading a level](https://holdi601.github.io/3DHeat/levels.html)).
 
-## Vehicles, weapons and gadgets: catalogue and models
+## Vehicles, weapons, gadgets and soldiers: catalogue and models
 
 `catalog` and `models` read the vehicles of every Battlefield 6, 4 and 1
 installed (or the one `--game` names) and write under `$HEAT3D_LEVELS` (or
@@ -215,9 +215,28 @@ blueprint's direction zones (front, rear, left, right, top) with the zone's
 health, and each destructible piece with its health. They are made from your own install for your own use and
 are not meant to be shared.
 
+`models` also writes the soldiers (`--soldiers`: only them), dressed as the game
+dresses them, with a weapon of their class in their hands and their eyes on the
+target:
+
+| Game | Soldiers |
+|---|---|
+| Battlefield 6 | every operator of the install, in his faction's look; the first of each side and class also stands for it |
+| Battlefield 4 | US, RU and CN, each as assault, engineer, support and recon |
+| Battlefield 1 | every army the install has (with the expansions' nine), each as assault, medic, support, scout and the elite and vehicle classes |
+
+A soldier is one body at three levels of detail with the game's cloth colours
+and camouflage, and carries a `rig` (where his hips, knees, shoulders, elbows,
+neck and head are), so the viewer makes him walk, crouch, lie down and aim.
+Battlefield 1's coat tails and capes are cloth the game simulates from data
+that is not in the install's files as meshes; those soldiers stand without
+them, and gas masks are left off. In Battlefield 6 the operators' display names
+are not in the tables this tool reads: they go by the game's own code names.
+
 ```bash
 heat3d-battlefield-maps catalog
 heat3d-battlefield-maps models
+heat3d-battlefield-maps models --soldiers
 ```
 
 ## Terms

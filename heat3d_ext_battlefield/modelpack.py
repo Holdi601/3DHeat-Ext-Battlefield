@@ -786,8 +786,10 @@ class Pack:
         display = entry.get("name") or ""
         entry["displayName"] = display
         entry["name"] = key or display
-        entry["names"] = [display] if display and display != entry["name"] else []
-        entry["type"] = kind + (" helicopter" if kind.startswith("heli") else "")
+        # A person's names (`names` in `extra`: the ones recordings use for his side and class) and class word stay.
+        given = [n for n in (extra or {}).get("names", []) if n != entry["name"]]
+        entry["names"] = given or ([display] if display and display != entry["name"] else [])
+        entry["type"] = (extra or {}).get("type") or kind + (" helicopter" if kind.startswith("heli") else "")
         self.index["units"][unit] = entry
         return entry
 

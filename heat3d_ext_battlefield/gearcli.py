@@ -64,7 +64,7 @@ def _game_build(install: Path) -> str:
     return "unknown"
 
 
-def _open(install: Path):
+def _open(install: Path, vehicles: bool = True):
     from heat3d_gamefiles import levelshome
 
     from .cli import _legacy
@@ -73,7 +73,7 @@ def _open(install: Path):
     game = _legacy(install)
     if game is None:
         return None, None, levelshome.game_folder(install)
-    return game, Vehicles(game), levelshome.game_folder(install)
+    return game, Vehicles(game) if vehicles else None, levelshome.game_folder(install)
 
 
 def _bf6(install: Path):
@@ -99,12 +99,14 @@ def catalog(args) -> int:
         return 2
     for install in games:
         _game, vs, folder = _open(install)
-        items = []
+        items, men = [], []
         if vs is None:
             from .frostbitegear import describe as describe6
 
             _cat, found = _bf6(install)
             items = [describe6(vid, mesh) for vid, mesh in found.items()]
+        people = _people(install, textures=False, game=_game)
+        men = [soldier_item(d) for d in people.describe()] if people is not None else []
         pack_index = root / "model-packs" / folder / "model-pack.json"
         have = {}
         if pack_index.is_file():
@@ -122,10 +124,11 @@ def catalog(args) -> int:
 
         gear = soldiergear.legacy_gear(_game) if _game is not None else soldiergear.bf6_gear(install)
         items += gear
+        items += men
         weapons = sum(1 for i in gear if i["kind"] == "weapon")
         out = root / folder / "catalog.json"
         write_catalog(out, folder, _game_build(install), f"{SOURCE} {__version__}", items)
-        print(f"{folder}: {vehicles} vehicles, {weapons} weapons, {len(gear) - weapons} gadgets -> {out}")
+        print(f"{folder}: {vehicles} vehicles, {weapons} weapons, {len(gear) - weapons} gadgets, {len(men)} soldiers -> {out}")
     return 0
 
 
@@ -144,16 +147,17 @@ def models(args) -> int:
     failed_all = 0
     for install in games:
         t0 = time.time()
-        _game, vs, folder = _open(install)
-        if vs is None:
+        only_men = getattr(args, "soldiers", False)
+        _game, vs, folder = _open(install, vehicles=not only_men)
+        if _game is None:
             failed_all += _models6(install, folder, root, args)
             continue
         pack = Pack(root / "model-packs" / folder, folder, _game_build(install), f"{SOURCE} {__version__}")
         done = same = failed = 0
-        bps = vs.blueprints()
+        bps = vs.blueprints() if vs is not None else []
         looks = None
         siblings: dict = {}
-        if getattr(args, "textures", True):
+        if bps and getattr(args, "textures", True):
             from .legacygear import VehicleLooks, faction_siblings
 
             looks = VehicleLooks(vs)
@@ -181,6 +185,8 @@ def models(args) -> int:
             except Exception as exc:  # noqa: BLE001
                 failed += 1
                 print(f"  {d['id']}: FAILED {exc}", flush=True)
+        a, b, c = _soldiers(install, pack, args, _game)
+        done, same, failed = done + a, same + b, failed + c
         pack.save()
         failed_all += failed
         print(f"{folder}: {done} written, {same} unchanged, {failed} failed; {pack.bytes / 1e6:.1f} MB; "
@@ -196,6 +202,58 @@ def _looked(lk) -> str:
     return f", {c['textured']} textured / {c['flat']} flat materials" + (f", {c['failed']} maps unread" if c["failed"] else "")
 
 
+def _people(install: Path, textures: bool = True, game=None):
+    """The soldiers of an install: Battlefield 6 (`frostbitepeople.Soldiers`), or 4 and 1 (`game` open:
+    `legacypeople`); None where their tables are not there."""
+    from . import frostbitepeople, legacypeople
+
+    if game is not None:
+        return legacypeople.open_people(game, textures)
+    return frostbitepeople.Soldiers(install, textures) if frostbitepeople.available(install) else None
+
+
+def soldier_item(d: dict) -> dict:
+    """A soldier's catalogue entry."""
+    return {"id": d["id"], "kind": "man", "name": d["name"], "class": "soldier", "key": d["name"],
+            "nation": d["faction"], "side": d["side"] or "", "role": d["role"] or ""}
+
+
+def _soldiers(install: Path, pack, args, game=None) -> tuple[int, int, int]:
+    """Writes the soldiers into the pack: (written, unchanged, failed)."""
+    people = _people(install, getattr(args, "textures", True), game)
+    if people is None:
+        return 0, 0, 0
+    return write_soldiers(people, pack, args)
+
+
+def write_soldiers(people, pack, args) -> tuple[int, int, int]:
+    done = same = failed = 0
+    found = [d for d in people.describe()
+             if not args.only or any(o.lower() in f"{d['id']} {d['name']}".lower() for o in args.only)]
+    print(f"{pack.index['game']}: {len(found)} soldiers", flush=True)
+    for d in found:
+        fp = people.fingerprint(d)
+        if not args.force and pack.fresh(d["id"], fp):
+            same += 1
+            continue
+        try:
+            levels, block, materials, notes = people.build(d)
+            extra = {"name": d["name"], "names": d["names"], "type": f"soldier {d['role'] or ''}".strip(),
+                     "side": d["side"], "role": d["role"], "faction": d["faction"], "nation": d["faction"],
+                     "weapon": d.get("weapon", ""), "notes": notes[:4]}
+            if block:
+                extra.update(rig=block, pose=block["pose"])
+            e = pack.add(d["id"], levels, "person", "soldier", fingerprint=fp, extra=extra, materials=materials)
+            done += 1
+            print(f"  {d['id']}: {d['name']}, {e['tris']} tris, {e['height']} m{'' if block else ', NO RIG'}", flush=True)
+        except Exception as exc:  # noqa: BLE001 - one soldier never stops the rest
+            failed += 1
+            print(f"  {d['id']}: FAILED {exc}", flush=True)
+        if done and done % 20 == 0:
+            pack.save()
+    return done, same, failed
+
+
 def _models6(install: Path, folder: str, root: Path, args) -> int:
     from .frostbitegear import build, describe, fingerprint
     from .modelpack import Pack
@@ -204,9 +262,11 @@ def _models6(install: Path, folder: str, root: Path, args) -> int:
     cat, found = _bf6(install)
     pack = Pack(root / "model-packs" / folder, folder, _game_build(install), f"{SOURCE} {__version__}")
     done = same = failed = 0
+    if getattr(args, "soldiers", False):
+        found = {}
     print(f"{folder}: {len(found)} vehicles", flush=True)
     looks = None
-    if getattr(args, "textures", True):
+    if found and getattr(args, "textures", True):
         from .frostbitegear import VehicleLooks
 
         looks = VehicleLooks(cat)
@@ -231,6 +291,8 @@ def _models6(install: Path, folder: str, root: Path, args) -> int:
         except Exception as exc:  # noqa: BLE001
             failed += 1
             print(f"  {vid}: FAILED {exc}", flush=True)
+    a, b, c = _soldiers(install, pack, args)
+    done, same, failed = done + a, same + b, failed + c
     pack.save()
     print(f"{folder}: {done} written, {same} unchanged, {failed} failed; {pack.bytes / 1e6:.1f} MB; "
           f"{time.time() - t0:.0f} s -> {pack.index_path}")

@@ -289,14 +289,14 @@ def _tables(game: Path, pattern: str) -> list[Path]:
 
 
 def _contents(game: Path) -> list[MapSource]:
-    """The catalogue (vehicles, weapons, gadgets) and the vehicles' model pack, by the tables they are read from."""
+    """The catalogue and the model pack (vehicles and soldiers), by the tables they are read from."""
     out = []
-    gear = _tables(game, r"vehicle|weapon|character")
+    gear = _tables(game, r"vehicle|weapon|character|soldierpresentation")
     if gear:
-        out.append(_source("catalog", "Vehicles, weapons and gadgets", gear, "catalog"))
-    vehicles = _tables(game, r"vehicle")
-    if vehicles:
-        out.append(_source("models", "Vehicle models", vehicles, "models"))
+        out.append(_source("catalog", "Vehicles, weapons, gadgets and soldiers", gear, "catalog"))
+    models = _tables(game, r"vehicle|character|soldierpresentation")
+    if models:
+        out.append(_source("models", "Vehicle and soldier models", models, "models"))
     return out
 
 
@@ -322,7 +322,7 @@ def _extract_content(game: Path, m: MapSource, out: Path, log) -> list[Path]:
     if m.id == "models":
         failed = gearcli.models(argparse.Namespace(install=game, out=out.parent, only=None, force=False))
         if failed:
-            raise RuntimeError(f"models: {failed} vehicles failed")
+            raise RuntimeError(f"models: {failed} vehicles or soldiers failed")
         pack = out.parent / "model-packs" / out.name
         return sorted(pack.glob("*.glb")) + [p for p in _content_files(out, m) if p.is_file()]
     raise ValueError(f"no content called {m.id!r}")
@@ -378,8 +378,9 @@ def _checks(found: dict, levels: Path) -> list[Check]:
     return checks
 
 
-#: The version whose vehicle packs are current (raise it with the unit file version: tests check the pair).
-MODELS_OUTPUT_VERSION = "0.10.0"
+#: The version whose model packs are current (raise it with the unit file version: tests check the pair).
+#: 0.12.0: the soldiers are new (the vehicles' unit files are as they were).
+MODELS_OUTPUT_VERSION = "0.12.0"
 #: The unit file version MODELS_OUTPUT_VERSION was set for.
 MODELS_OUTPUT_FORMAT = 3
 
@@ -394,8 +395,8 @@ def _game(key: str, maps, output_version: str, content: bool = True) -> GameSpec
     if content:
         # New content beside new maps: the catalogue and the vehicle models, and the items the install holds.
         spec.contents, spec.extract_content, spec.catalog_items = _contents, _extract_content, _catalog_items
-        # The vehicle packs of an older unit file version (3 since 0.10.0) are outdated, so `extract` rewrites them.
-        spec.content_output_versions = {"models": MODELS_OUTPUT_VERSION}
+        # Packs and catalogues of an older version (no soldiers before 0.12.0) are outdated: `extract` rewrites them.
+        spec.content_output_versions = {"models": MODELS_OUTPUT_VERSION, "catalog": MODELS_OUTPUT_VERSION}
     return spec
 
 
