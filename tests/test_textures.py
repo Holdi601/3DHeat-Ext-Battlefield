@@ -331,3 +331,19 @@ def test_faction_copies_of_a_vehicle_are_paired():
 
     sib = faction_siblings(Stub(), list(Stub.bundles))
     assert sib == {"a/z-11w": [("CN", "a/spec/z-11w_ch")], "a/spec/z-11w_ch": [("RU", "a/z-11w")]}
+
+
+def test_shrinking_keeps_colour_where_alpha_is_zero():
+    # Alpha here is data (spec or a mask), not opacity: Pillow alone would weight the colour by it and turn it black.
+    from heat3d_ext_battlefield import modelpack
+    from heat3d_ext_battlefield.refractor2 import decode_dds
+
+    rgba = np.zeros((64, 64, 4), np.uint8)
+    rgba[..., 0], rgba[..., 1], rgba[..., 2] = 200, 120, 40
+    dds = io.BytesIO()
+    Image.fromarray(rgba).save(dds, format="DDS")
+    packed, _ = modelpack._encode(rgba, True, 16)
+    for small in (looks.resized(rgba, 16), decode_dds(dds.getvalue(), 16, alpha=True),
+                  np.asarray(Image.open(io.BytesIO(packed)).convert("RGBA"))):
+        assert small.shape == (16, 16, 4) and small[..., 3].max() == 0
+        assert np.abs(small[..., :3].astype(int) - [200, 120, 40]).max() <= 1

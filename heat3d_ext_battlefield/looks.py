@@ -118,6 +118,16 @@ def painted(image: np.ndarray, mask: np.ndarray | None, paint) -> np.ndarray:
 DETAIL_SIDE = 512
 
 
+def resize_bands(im, size: tuple[int, int], resample):
+    """An image resized channel by channel. Pillow weights an RGBA image's colour by its alpha when it resizes,
+    so where alpha is 0 the colour came out black: wrong where alpha is data (spec, gloss, masks)."""
+    from PIL import Image
+
+    if im.mode != "RGBA":
+        return im.resize(size, resample)
+    return Image.merge("RGBA", [band.resize(size, resample) for band in im.split()])
+
+
 def resized(image: np.ndarray, side: int) -> np.ndarray:
     """An image no wider or taller than `side` (as it is when it already fits)."""
     from PIL import Image
@@ -128,7 +138,7 @@ def resized(image: np.ndarray, side: int) -> np.ndarray:
     k = side / max(h, w)
     size = (max(1, round(w * k)), max(1, round(h * k)))
     if image.dtype == np.uint8:
-        return np.asarray(Image.fromarray(image).resize(size, Image.BILINEAR))
+        return np.asarray(resize_bands(Image.fromarray(image), size, Image.BILINEAR))
     chans = image[..., None] if image.ndim == 2 else image
     out = np.stack([np.asarray(Image.fromarray(np.ascontiguousarray(chans[..., c], np.float32)).resize(size, Image.BILINEAR))
                     for c in range(chans.shape[2])], -1)

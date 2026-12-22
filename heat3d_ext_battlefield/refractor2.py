@@ -599,13 +599,15 @@ def decode_dds(data: bytes | None, largest: int, alpha: bool = False) -> np.ndar
 
     from PIL import Image
 
+    from .looks import resize_bands
+
     try:
         with Image.open(io.BytesIO(data)) as im:
             im.load()
             im = im.convert("RGBA")
             if max(im.size) > largest:
                 scale = largest / max(im.size)
-                im = im.resize((max(1, round(im.width * scale)), max(1, round(im.height * scale))), Image.LANCZOS)
+                im = resize_bands(im, (max(1, round(im.width * scale)), max(1, round(im.height * scale))), Image.LANCZOS)
             rgba = np.asarray(im)
     except (OSError, ValueError, SyntaxError, NotImplementedError):
         return None

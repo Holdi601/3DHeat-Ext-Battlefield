@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Shrunk textures keep their colour where alpha is 0 or low (DDS textures, model pack pictures, resized maps):
+  each channel is resized on its own (Pillow weights an RGBA picture's colour by its alpha, which darkened
+  textures that keep spec in their alpha).
+
 ## 0.12.0
 
 - `models` writes the soldiers of Battlefield 6 (every operator), Battlefield 4 (US, RU, CN by class) and Battlefield 1

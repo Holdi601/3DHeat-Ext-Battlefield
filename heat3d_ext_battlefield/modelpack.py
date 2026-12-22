@@ -491,10 +491,12 @@ def _encode(image: np.ndarray, alpha: bool, side: int, quality: int = 85) -> tup
 
     from PIL import Image
 
+    from .looks import resize_bands
+
     im = Image.fromarray(np.ascontiguousarray(image[..., :4] if alpha else image[..., :3], np.uint8))
     if max(im.size) > side:
         k = side / max(im.size)
-        im = im.resize((max(1, round(im.size[0] * k)), max(1, round(im.size[1] * k))), Image.LANCZOS)
+        im = resize_bands(im, (max(1, round(im.size[0] * k)), max(1, round(im.size[1] * k))), Image.LANCZOS)
     out = io.BytesIO()
     if alpha:
         im.convert("RGBA").save(out, format="PNG", optimize=True)
