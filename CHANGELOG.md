@@ -1,7 +1,18 @@
 # Changelog
 
-## Unreleased
+## 0.13.0 (unreleased)
 
+- Levels of Battlefield 6, V, 4 and 1 lose the walls round their play area: pictures on cards (skyline planes,
+  matte paintings, smoke plumes, billboards) are left out by name or by shape (triangles averaging over 20,000 m²,
+  mostly upright), where they stood as flat walls hundreds of metres high; so are a terrain backdrop's upright
+  skirts, and everything more than 2 km beyond the play area and the heightfield (distant backdrops of 37 to 210 km,
+  copies standing 15 km out), so a level's bounds are its play area's, not tens of kilometres.
+- Battlefield 4, 1 and V: backdrop terrain (distant ground and mountains) is `ground:terrain backdrop`, with the
+  colour map beside its mesh where its material names none (its shader graph keeps it); without one, in the
+  ground's colour. Backdrop terrain maps are read up to 2,048 pixels a side (Battlefield 6 too).
+- Battlefield 4's terrain, which keeps no colour map, is drawn through a texture of its slope tint, the flat ground
+  in the middle colour of the terrain's surface maps, rather than by vertex colours alone (drawn white by the viewer).
+- Levels extracted before are outdated (`LEVELS_OUTPUT_VERSION`).
 - Shrunk textures keep their colour where alpha is 0 or low (DDS textures, model pack pictures, resized maps):
   each channel is resized on its own (Pillow weights an RGBA picture's colour by its alpha, which darkened
   textures that keep spec in their alpha).

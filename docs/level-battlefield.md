@@ -156,6 +156,13 @@ geometry: no names, no metadata (see [Output format](https://holdi601.github.io/
 The terrain budget is separate: the heightfield and the backdrop are never
 coarsened by `--detail-budget`; `--ground-spacing` sizes the heightfield.
 
+Left out of every level: pictures on cards (skyline planes, matte paintings,
+smoke plumes, billboards: meshes so named, or whose triangles average over
+20,000 m² and mostly stand upright), the upright skirts of the terrain backdrop,
+and everything more than 2 km beyond the play area and the heightfield: the
+backdrop reaches 37 to 210 km and some copies stand 15 km out, which made a
+level that wide. The backdrop's colour maps are read up to 2,048 pixels a side.
+
 A whole level is large: typically over ten million triangles and several
 hundred MB. `--textures` adds a little to the file; a level thick with trees
 can reach about 1 GB. `--textures 256 --detail-budget 3000000 --ground-spacing 8`

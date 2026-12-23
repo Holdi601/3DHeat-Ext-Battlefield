@@ -121,6 +121,78 @@ LIGHTING = re.compile(r"(^|/)lighting/meshes/|light_?blocker", re.I)
 #: kilometres and are placed at zero scale. The terrain backdrop is exempt.
 LARGEST = 20_000.0
 
+#: Pictures on cards: matte paintings, skyline planes and smoke plumes, painted to be seen from the play area. Seen
+#: from anywhere else they are walls hundreds of metres high (one level's five skyline meshes: 358 cards of 70,000
+#: square metres on average).
+CARD_NAME = re.compile(r"matte_?painting|backdrop_?planes?|smoke_?plumes?|skyline_?cards?|plane_?render", re.I)
+#: A mesh is such a card by its shape too: its triangles this large on average (square metres), and this share of
+#: their area standing upright. A building's walls, low-poly as backdrop buildings are, average a few hundred.
+CARD_AREA = 20_000.0
+CARD_UPRIGHT = 0.7
+#: How far round the play area and the heightfield geometry is kept, in metres. The distant backdrops of the newer
+#: levels reach 37 to 210 km and stray copies lie 15 km out; drawn whole, they made a level's bounds that wide and
+#: its play area a speck in them.
+REACH = 2_000.0
+
+
+def _areas(points: np.ndarray, faces: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Each triangle's area and whether it stands upright (its normal within 17 degrees of level)."""
+    p = np.asarray(points, np.float64)
+    a, b, c = p[faces[:, 0]], p[faces[:, 1]], p[faces[:, 2]]
+    cross = np.cross(b - a, c - a)
+    area = np.linalg.norm(cross, axis=1) / 2
+    return area, np.abs(cross[:, 1]) < 0.3 * 2 * area
+
+
+def is_card(points: np.ndarray, faces: np.ndarray) -> bool:
+    """Whether a placed mesh is pictures on upright cards (see `CARD_AREA`), by its world-space triangles."""
+    if not len(faces):
+        return False
+    area, upright = _areas(points, faces)
+    total = area.sum()
+    if total <= 0 or total / len(faces) < CARD_AREA:
+        return False
+    return bool(area[upright].sum() / total >= CARD_UPRIGHT)
+
+
+def card_faces(points: np.ndarray, faces: np.ndarray) -> np.ndarray:
+    """The upright triangles larger than `CARD_AREA`, as a mask: in a backdrop terrain, the skirts and cards round
+    its edge, walls kilometres long when seen from beside the play area."""
+    if not len(faces):
+        return np.zeros(0, bool)
+    area, upright = _areas(points, faces)
+    return upright & (area > CARD_AREA)
+
+
+def play_rect(origins: np.ndarray, margin: float = 150.0) -> tuple[float, float, float, float] | None:
+    """The play area on x and z: where the middle 98 % of the placed copies stand, and a margin."""
+    if origins is None or not len(origins):
+        return None
+    lo = np.percentile(origins[:, [0, 2]], 1, axis=0) - margin
+    hi = np.percentile(origins[:, [0, 2]], 99, axis=0) + margin
+    return float(lo[0]), float(lo[1]), float(hi[0]), float(hi[1])
+
+
+def reach_rect(rect: tuple[float, float, float, float], reach: float = REACH) -> tuple[float, float, float, float]:
+    """`rect` grown by `reach` on every side."""
+    x0, z0, x1, z1 = rect
+    return x0 - reach, z0 - reach, x1 + reach, z1 + reach
+
+
+def within(points: np.ndarray, faces: np.ndarray, rect: tuple[float, float, float, float]) -> np.ndarray:
+    """The faces whose corners all lie inside `rect` (x and z), as a mask: a backdrop's triangles reach
+    kilometres, so one with a corner inside can still span the whole backdrop."""
+    if not len(faces):
+        return np.zeros(0, bool)
+    x0, z0, x1, z1 = rect
+    p = np.asarray(points)
+    inside = (p[:, 0] >= x0) & (p[:, 0] <= x1) & (p[:, 2] >= z0) & (p[:, 2] <= z1)
+    return inside[faces].all(axis=1)
+
+
+#: The largest side of a terrain backdrop's colour map, in pixels: one map spans kilometres of land.
+BACKDROP_SIDE = 2048
+
 #: Flat colours, as the other games' exports use for untextured parts.
 COLOURS = {
     "ground:terrain": (0.42, 0.38, 0.30),
@@ -573,6 +645,25 @@ class Piece:
             self.uvs.append(uvs.astype(np.float32))
         self.count += len(points)
 
+    def keep_within(self, rect: tuple[float, float, float, float]) -> int:
+        """Leave out the triangles not inside `rect` (`within`) and the points they alone used; how many triangles
+        were left out."""
+        if not self.faces:
+            return 0
+        points = np.concatenate(self.points)
+        faces = np.concatenate(self.faces)
+        inside = within(points, faces, rect)
+        if inside.all():
+            return 0
+        faces = faces[inside]
+        used, local = np.unique(faces, return_inverse=True)
+        self.points = [points[used]]
+        self.faces = [local.reshape(-1, 3)] if len(faces) else []
+        if self.texture is not None:
+            self.uvs = [np.concatenate(self.uvs)[used]]
+        self.count = len(used)
+        return int((~inside).sum())
+
 
 @dataclass
 class LevelModel:
@@ -608,6 +699,11 @@ class LevelModel:
     sheets: int = 0
     #: The heightfield's flat colour when no colour map covers it.
     ground_colour: tuple[float, float, float] | None = None
+    #: The heightfield's square (x0, z0, x1, z1), when there is one.
+    square: tuple[float, float, float, float] | None = None
+    #: Triangles left out beyond reach of the play area (`REACH`), and upright backdrop skirts (`card_faces`).
+    beyond: int = 0
+    skirts: int = 0
 
     def triangles(self) -> int:
         return sum(len(f) for piece in self.parts.values() for f in piece.faces)
@@ -779,6 +875,9 @@ def build_level(
         if not lods:
             model.skipped[mesh] = "no level of detail stored in a chunk"
             continue
+        if CARD_NAME.search(mesh.rsplit("/", 1)[-1]):
+            model.skipped[mesh] = "pictures on cards"
+            continue
         terrain_like = category(mesh, [x.material for x in lods[0].sections]) in GROUND_PARTS
         if not terrain_like and np.linalg.norm(meshset.high - meshset.low) > LARGEST:
             model.skipped[mesh] = "a bounding box tens of kilometres long"
@@ -809,6 +908,9 @@ def build_level(
         if not len(rows) or not sections:
             continue
         kind = category(mesh, [s.material for s in lod.sections])
+        if kind not in GROUND_PARTS and _mesh_card(sections, rows):
+            model.skipped[mesh] = "pictures on cards"
+            continue
         mirrored = np.linalg.det(rows[:, :3, :3].astype(np.float64)) < 0
         variations = variation_hashes(rows)
         breakable = destructible(level, mesh)
@@ -827,8 +929,10 @@ def build_level(
                 if textures and links is not None and section.uvs is not None:
                     texture = links.variant_colour_map(mesh, section.material, key, lod.sections[section.index].key)
                 if texture is not None and texture not in model.images:
+                    # A backdrop's map is one picture of kilometres of land: it is read larger.
+                    largest = max(textures, BACKDROP_SIDE) if kind == BACKDROP_PART else textures
                     try:
-                        model.images[texture] = _colour_map(level, links, texture, textures)
+                        model.images[texture] = _colour_map(level, links, texture, largest)
                     except UnsupportedFrostbite:
                         model.images[texture] = None
                 if texture is not None and model.images[texture] is None:
@@ -880,6 +984,11 @@ def build_level(
                 # A mirrored copy turns its triangles inside out; winding them the
                 # other way round keeps the computed normals pointing outwards.
                 tri[flipped] = tri[flipped][:, :, ::-1]
+                tri = tri.reshape(-1, 3)
+                if kind == BACKDROP_PART:
+                    skirts = card_faces(world, tri)
+                    model.skirts += int(skirts.sum())
+                    tri = tri[~skirts]
                 part = kind if texture is None else f"{kind} {_short(texture)}"
                 if breakable:
                     part += DESTRUCTIBLE
@@ -919,6 +1028,20 @@ def build_level(
 
     if ground_spacing:
         _add_ground(level, model, ground_spacing, backdrop_uv, links, ground_texture, report)
+    # Far scenery and stray copies: kept within reach of the play area and the heightfield (`REACH`).
+    origins = [np.concatenate(placements.meshes[m])[keep[m]][:, 3, :3] for m in sets if m not in terrain]
+    origins = [o for o in origins if len(o)]
+    area = play_rect(np.concatenate(origins)) if origins else None
+    if model.square is not None:
+        sq = model.square
+        area = sq if area is None else (min(area[0], sq[0]), min(area[1], sq[1]), max(area[2], sq[2]),
+                                        max(area[3], sq[3]))
+    if area is not None:
+        reach = reach_rect(area)
+        for name in list(model.parts):
+            model.beyond += model.parts[name].keep_within(reach)
+            if not model.parts[name].faces:
+                del model.parts[name]
     if navmesh:
         from .frostbitenav import soldier_layer
 
@@ -935,6 +1058,17 @@ def build_level(
                 f"{walkable.refused} of {walkable.tiles:,} tiles refused"
             )
     return model
+
+
+def _mesh_card(sections, rows: np.ndarray) -> bool:
+    """Whether a mesh's sections, at its largest copy, are pictures on cards (`is_card`)."""
+    biggest = rows[np.argmax(np.abs(np.linalg.det(rows[:, :3, :3].astype(np.float64))))][None]
+    points, faces, base = [], [], 0
+    for s in sections:
+        points.append(s.positions)
+        faces.append(s.faces + base)
+        base += len(s.positions)
+    return is_card(place(np.concatenate(points), biggest), np.concatenate(faces))
 
 
 def _colour_map(level, links, texture: str, largest: int) -> np.ndarray:
@@ -1010,6 +1144,7 @@ def _add_ground(
             colour = ("flat", surfaces)
     texture = uvs = base = None
     x0, _z0, x1, _z1 = tree.square
+    model.square = tuple(float(v) for v in tree.square)
     model.ground = f"the heightfield, {x1 - x0:,.0f} m square, drawn at {spacing:g} m or coarser"
     if colour is not None and colour[0] == "map":
         _kind, name, fit, full = colour

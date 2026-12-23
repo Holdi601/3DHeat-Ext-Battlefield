@@ -383,6 +383,10 @@ def _checks(found: dict, levels: Path) -> list[Check]:
 MODELS_OUTPUT_VERSION = "0.12.0"
 #: The unit file version MODELS_OUTPUT_VERSION was set for.
 MODELS_OUTPUT_FORMAT = 3
+#: The version whose Frostbite levels (Battlefield 6, V, 4 and 1) are current: a level extracted before is outdated.
+#: 0.13.0: no pictures on cards, scenery within reach of the play area, backdrop terrain and Battlefield 4's ground
+#: textured.
+LEVELS_OUTPUT_VERSION = "0.13.0"
 
 
 def _game(key: str, maps, output_version: str, content: bool = True) -> GameSpec:
@@ -409,13 +413,15 @@ SPEC = Spec(
     default_tool="heat3d-battlefield-maps",
     description="Battlefield 6, V, 4, 1, 2142, 2, Vietnam, 1942 and Bad Company 2 levels as 3D levels for the 3DHeat viewer",
     module="heat3d_ext_battlefield.standalone_spec",
-    # Battlefield 4 and 1: 0.9.0, their levels and vehicles textured. Battlefield 6 stays at 0.3.0 so its levels (textured
-    # since then) are not all redone; the vehicle packs are rewritten by `models`, whose units record the tool's version
-    # (0.10.0 changed the vehicles only: camouflage, normal and roughness maps, variants).
-    # Battlefield V, the Refractor games and Bad Company 2: 0.11.0, their first; their levels only (no catalogue or
-    # vehicle models).
-    games=[_game("bf6", _maps_modern, "0.3.0"), _game("bfv", _maps_legacy, "0.11.0", content=False), _game("bf4", _maps_legacy, "0.9.0"),
-           _game("bf1", _maps_legacy, "0.9.0"), *(_refractor_game(k) for k in REFRACTOR), _bc2_game()],
+    # Battlefield 6, V, 4 and 1: 0.13.0, their levels redone: pictures on cards (skylines, matte paintings, smoke
+    # plumes) left out, far scenery kept within reach of the play area, backdrop terrain drawn as textured ground, and
+    # Battlefield 4's terrain drawn through a texture. The vehicle packs are rewritten by `models`, whose units record
+    # the tool's version (0.10.0 changed the vehicles only: camouflage, normal and roughness maps, variants).
+    # The Refractor games and Bad Company 2: 0.11.0, their first; their levels only (no catalogue or vehicle models).
+    games=[_game("bf6", _maps_modern, LEVELS_OUTPUT_VERSION),
+           _game("bfv", _maps_legacy, LEVELS_OUTPUT_VERSION, content=False),
+           _game("bf4", _maps_legacy, LEVELS_OUTPUT_VERSION), _game("bf1", _maps_legacy, LEVELS_OUTPUT_VERSION),
+           *(_refractor_game(k) for k in REFRACTOR), _bc2_game()],
     checks=_checks,
     min_free_gb=5.0,
     notice="Not affiliated with or endorsed by Electronic Arts or DICE.",

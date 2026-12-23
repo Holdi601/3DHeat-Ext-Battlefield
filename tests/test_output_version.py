@@ -8,7 +8,12 @@ from heat3d_ext_battlefield.app import entry
 from heat3d_ext_battlefield.app.manifest import Manifest, game_status
 from heat3d_ext_battlefield.app.spec import GameSpec, MapSource, Spec
 from heat3d_ext_battlefield.modelpack import UNIT_VERSION
-from heat3d_ext_battlefield.standalone_spec import MODELS_OUTPUT_FORMAT, MODELS_OUTPUT_VERSION, SPEC
+from heat3d_ext_battlefield.standalone_spec import (
+    LEVELS_OUTPUT_VERSION,
+    MODELS_OUTPUT_FORMAT,
+    MODELS_OUTPUT_VERSION,
+    SPEC,
+)
 
 
 def test_models_output_version_follows_the_unit_format():
@@ -17,6 +22,16 @@ def test_models_output_version_follows_the_unit_format():
     for g in SPEC.games:
         if g.contents is not None:
             assert g.content_output_versions["models"] == MODELS_OUTPUT_VERSION
+
+
+def test_frostbite_levels_from_before_the_scenery_fixes_are_outdated():
+    # 0.13.0 redid the Frostbite levels (cards, far scenery, backdrop terrain, Battlefield 4's ground): one extracted
+    # by 0.12.0 or before must count as outdated.
+    by_key = {g.key: g for g in SPEC.games}
+    for key in ("bf6", "bfv", "bf4", "bf1"):
+        assert by_key[key].output_version == LEVELS_OUTPUT_VERSION
+    assert tuple(int(v) for v in LEVELS_OUTPUT_VERSION.split(".")) >= (0, 13, 0)
+    assert tuple(int(v) for v in LEVELS_OUTPUT_VERSION.split(".")) <= tuple(int(v) for v in SPEC.version.split("."))
 
 
 def _install(tmp_path: Path):

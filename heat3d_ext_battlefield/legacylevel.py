@@ -32,7 +32,12 @@ whole square around it coarser, with the play area cut out of it.
 
 Parts carry flat colours by what the mesh's path says it is (the names
 `frostbitelevel.category` gives), and the ground its colour map where the
-game has one (Battlefield 1) or a tint by slope. Every part's name ends in
+game has one (Battlefield 1) or a tint by slope, baked into a texture with
+`textures` (`baked_colour_map`). Backdrop terrain is ground (`legacy_category`).
+
+Left out: pictures on cards (`frostbitelevel.is_card`, `CARD_NAME`), a
+backdrop's upright skirts (`card_faces`), and what lies beyond reach of the
+play area and the heightfield (`frostbitelevel.REACH`). Every part's name ends in
 ` @<game>/<level>` (`ground:terrain @battlefield-1/MP_Amiens`), which is how
 the viewer knows the map; the file's `asset.extras` say the same.
 """
@@ -46,7 +51,9 @@ from pathlib import Path
 import numpy as np
 
 from .frostbite import UnsupportedFrostbite
-from .frostbitelevel import CINEMATIC, COLOURS, EFFECTS, LARGEST, LIGHTING, category
+from .frostbitelevel import (BACKDROP_PART, BACKDROP_SIDE, CARD_NAME, CINEMATIC, COLOURS, EFFECTS, LARGEST, LIGHTING,
+                             card_faces, category, is_card, play_rect, reach_rect, within)
+from .legacytexture import COLOUR_NAME, NOT_COLOUR
 from .legacy import LegacyInstall, open_install
 from .legacyebx import Import, Partition, Ref, partition_guid, read_partition
 
@@ -65,6 +72,16 @@ NOT_SURFACE = re.compile(
     r"capturelight|bomblight|lightshaft|godray",
     re.I,
 )
+
+#: Backdrop scenery: distant terrain, ground and mountains round the play area, by the mesh's name.
+BACKDROP = re.compile(r"backdrop|(^|_)bd_|vista", re.I)
+#: Backdrop terrain, drawn as ground (`frostbitelevel.BACKDROP_PART`).
+BACKDROP_TERRAIN = re.compile(r"terrain|ground|mountain|landscape", re.I)
+#: The terrain surface maps every level shares.
+SHARED_TERRAIN = "objects/_commontextures/terrain/"
+#: Maps under a terrain folder that are not a surface's colour.
+SURFACE_NOT = re.compile(r"meshscattering|distance|backdrop|water|road|decal|mask|billboard|leaves|plants|shrub|tree",
+                         re.I)
 
 #: A sub-level's names as the game modes call them; the first found is walked.
 MODE_SUBLEVELS = ("conquestlarge0", "conquestlarge", "conquest0", "conquest", "conquestlarge1")
@@ -408,11 +425,22 @@ def _resample(grid: np.ndarray, factor: int) -> np.ndarray:
     return grid[::factor, ::factor]
 
 
-def _ground_colours(points: np.ndarray, normals_y: np.ndarray, colour_map) -> np.ndarray:
-    base = np.array(COLOURS["ground:terrain"], np.float32)
-    rock = np.array((0.47, 0.46, 0.44), np.float32)
-    steep = np.clip((0.85 - normals_y) / 0.3, 0, 1)[:, None]
-    out = base * (1 - steep) + rock * steep
+#: The colour of steep ground where the game gives none.
+ROCK = (0.47, 0.46, 0.44)
+#: The largest side of the ground's colour baked from its slope (pixels), for a terrain without a colour map.
+BAKED_SIDE = 2048
+
+
+def _slope_tint(normals_y: np.ndarray, base=None) -> np.ndarray:
+    """The ground's colour by its slope: `base` (the terrain's colour) on the flat, rock on the steep."""
+    base = np.array(COLOURS["ground:terrain"] if base is None else base, np.float32)
+    rock = np.array(ROCK, np.float32)
+    steep = np.clip((0.85 - normals_y) / 0.3, 0, 1)[..., None]
+    return base * (1 - steep) + rock * steep
+
+
+def _ground_colours(points: np.ndarray, normals_y: np.ndarray, colour_map, base=None) -> np.ndarray:
+    out = _slope_tint(normals_y, base)
     if colour_map is not None:
         from .legacyterrain import height_at
 
@@ -431,10 +459,32 @@ def _normals_y(heights: np.ndarray, spacing: float) -> np.ndarray:
     return 1.0 / np.sqrt(1 + gx * gx + gz * gz)
 
 
-def terrain(install, level: str, play: tuple[float, float, float, float] | None, report, textured: bool = False):
+def baked_colour_map(heights: np.ndarray, x0: float, z0: float, spacing: float, base=None,
+                     largest: int = BAKED_SIDE):
+    """
+    The ground's slope tint (`_slope_tint`) as a colour map over the heightfield, `(rgb, x0, z0, spacing)` as
+    `legacyterrain.read_colormap` gives one, no more than `largest` texels a side: for a terrain whose game keeps no
+    colour map (Battlefield 4), so that its ground is drawn as a texture like the others'. Drawn by its vertex
+    colours alone, the viewer showed such ground white.
+    """
+    step = max(1, int(np.ceil(max(heights.shape) / largest)))
+    # Every step-th sample and the last, so that the map reaches the heightfield's far edges.
+    rows = np.minimum(np.arange(-(-(heights.shape[0] - 1) // step) + 1) * step, heights.shape[0] - 1)
+    cols = np.minimum(np.arange(-(-(heights.shape[1] - 1) // step) + 1) * step, heights.shape[1] - 1)
+    grid = heights[np.ix_(rows, cols)]
+    s = spacing * step
+    rgb = _slope_tint(_normals_y(grid, s), base)
+    rgb = np.clip(np.round(rgb * 255), 0, 255).astype(np.uint8)
+    # Texel (r, c) is where sample (r x step, c x step) is, as `terrain` lays a colour map on the ground.
+    return np.ascontiguousarray(rgb), x0, z0, s
+
+
+def terrain(install, level: str, play: tuple[float, float, float, float] | None, report, textured: bool = False,
+            flat_colour=None):
     """(points, faces, colours, heightfield, painted) of the ground, or None when the level has no terrain.
-    `painted` is None, or with `textured` and a colour map (image, uvs, faces inside the map): the colour map as one
-    texture over the ground, the faces whose corners all lie on it."""
+    `painted` is None, or with `textured` (image, uvs, faces inside the map): the colour map as one texture over the
+    ground, the faces whose corners all lie on it; a terrain without a colour map gets its slope tint baked into one
+    (`baked_colour_map`). `flat_colour`: the colour of its flat ground (default `COLOURS`)."""
     from .legacyterrain import read_colormap, read_heightfield
 
     try:
@@ -502,10 +552,13 @@ def terrain(install, level: str, play: tuple[float, float, float, float] | None,
         ny.append(n[used])
         base += len(used)
     points = np.concatenate(points).astype(np.float32)
-    colours = _ground_colours(points, np.concatenate(ny), colour_map)
+    colours = _ground_colours(points, np.concatenate(ny), colour_map, flat_colour)
     report["terrain"] = detail + (", colour map" if colour_map is not None else ", tinted by slope")
     faces_all = np.concatenate(faces_all)
     painted = None
+    if textured and colour_map is None:
+        colour_map = baked_colour_map(heights, x0, z0, spacing, flat_colour)
+        report["terrain"] += " (baked)"
     if textured and colour_map is not None:
         rgb, mx0, mz0, mspacing = colour_map
         h, w = rgb.shape[:2]
@@ -548,6 +601,37 @@ class LegacyLevelModel:
     def triangles(self) -> int:
         return sum(len(f) for faces in self.parts.values() for f in faces)
 
+    def keep_within(self, rect: tuple[float, float, float, float]) -> int:
+        """Leave out the triangles not inside `rect` (x and z; `frostbitelevel.within`) and the points no triangle
+        uses; the number of triangles left out."""
+        if not self.points:
+            return 0
+        points = np.concatenate(self.points)
+        dropped = 0
+        for name in list(self.parts):
+            faces = np.concatenate(self.parts[name])
+            inside = within(points, faces, rect)
+            dropped += int((~inside).sum())
+            if inside.all():
+                self.parts[name] = [faces]
+            elif inside.any():
+                self.parts[name] = [faces[inside]]
+            else:
+                del self.parts[name]
+                self.textures.pop(name, None)
+        if not dropped:
+            return 0
+        used = np.zeros(len(points), bool)
+        for faces in self.parts.values():
+            used[faces[0].ravel()] = True
+        remap = np.cumsum(used) - 1
+        self.points = [points[used]]
+        self.colours = [np.concatenate(self.colours)[used]]
+        self.uvs = [np.concatenate(self.uvs)[used]]
+        self.parts = {name: [remap[faces[0]]] for name, faces in self.parts.items()}
+        self.count = int(used.sum())
+        return dropped
+
 
 def build_legacy_level(install: str | Path | LegacyInstall, level: str, budget: int = BUDGET, log=print,
                        textures: int = 0) -> LegacyLevelModel:
@@ -567,7 +651,8 @@ def build_legacy_level(install: str | Path | LegacyInstall, level: str, budget: 
     report = model.report
     placed = walk(world, root_name)
     keep = {n: v for n, v in placed.meshes.items()
-            if not (EFFECTS.search(n) or CINEMATIC.search(n) or LIGHTING.search(n) or NOT_SURFACE.search(n))}
+            if not (EFFECTS.search(n) or CINEMATIC.search(n) or LIGHTING.search(n) or NOT_SURFACE.search(n)
+                    or CARD_NAME.search(n.rsplit("/", 1)[-1]))}
     report["placed meshes"] = len(keep)
     report["placed copies"] = sum(len(v) for v in keep.values())
     report["group copies"] = f"{placed.group_copies - placed.group_missing} of {placed.group_copies} in {placed.groups} groups"
@@ -584,6 +669,9 @@ def build_legacy_level(install: str | Path | LegacyInstall, level: str, budget: 
     chosen = _choose(meshes, copies, budget)
     chunks = chunk_table(game)
     looks = LevelLooks(world, textures) if textures else None
+    # The colour of the flat ground, from the terrain's surface maps: for a terrain without a colour map and the
+    # backdrop terrain without one of its own.
+    ground_colour = looks.ground_colour(root_name) if looks is not None else None
     origins = []
     for n, info in sorted(meshes.items()):
         if not copies[n]:
@@ -606,9 +694,15 @@ def build_legacy_level(install: str | Path | LegacyInstall, level: str, budget: 
         if not sections:
             continue
         rows = keep[n]
+        biggest = rows[np.argmax(np.abs(np.linalg.det(rows[:, :3, :3])))][None]
+        if _card(sections, biggest):
+            report["pictures on cards left out"] = report.get("pictures on cards left out", 0) + 1
+            continue
         origins.append(rows[:, 3, :3])
-        part = category(n, [s.material for s in sections])
+        part = legacy_category(n, [s.material for s in sections])
         colour = np.array(COLOURS.get(part, COLOURS["structure:props"]), np.float32)
+        if part == BACKDROP_PART and ground_colour is not None:
+            colour = np.array(ground_colour, np.float32)
         # Sections by the colour map they are drawn with (None: flat, in the part's colour).
         groups: dict = {}
         for s in sections:
@@ -630,6 +724,11 @@ def build_legacy_level(install: str | Path | LegacyInstall, level: str, budget: 
                 per = len(faces)
                 mask = np.repeat(flip, per)
                 all_faces[mask] = all_faces[mask][:, ::-1]
+            if part == BACKDROP_PART:
+                skirts = card_faces(world_pts, all_faces)
+                if skirts.any():
+                    report["backdrop skirts left out"] = report.get("backdrop skirts left out", 0) + int(skirts.sum())
+                    all_faces = all_faces[~skirts]
             if texture is None:
                 model.add(part, world_pts, all_faces, colour)
                 continue
@@ -637,14 +736,8 @@ def build_legacy_level(install: str | Path | LegacyInstall, level: str, budget: 
             model.textures[name] = looks.images[texture]
             uvs = np.tile(np.concatenate([uv for _s, uv in members]), (len(rows), 1))
             model.add(name, world_pts, all_faces, colour, uvs)
-    if origins:
-        o = np.concatenate(origins)
-        lo = np.percentile(o[:, [0, 2]], 1, axis=0) - MARGIN
-        hi = np.percentile(o[:, [0, 2]], 99, axis=0) + MARGIN
-        play = (lo[0], lo[1], hi[0], hi[1])
-    else:
-        play = None
-    ground = terrain(game, level, play, report, textured=bool(textures))
+    play = play_rect(np.concatenate(origins), MARGIN) if origins else None
+    ground = terrain(game, level, play, report, textured=bool(textures), flat_colour=ground_colour)
     if ground is not None:
         points, faces, colours, heightfield, painted = ground
         if painted is None:
@@ -656,11 +749,55 @@ def build_legacy_level(install: str | Path | LegacyInstall, level: str, budget: 
             if (~inside).any():
                 model.add("ground:terrain outside the colour map", points, faces[~inside], colours)
         model.heightfield = heightfield
+    # Far scenery and stray copies: kept within reach of the play area and the heightfield (`REACH`).
+    area = play
+    if ground is not None:
+        # Where the heightfield has heights: its square can be twice as wide as its terrain.
+        heights, hx0, hz0, hs = ground[3]
+        rows = np.flatnonzero(np.isfinite(heights).any(axis=1))
+        cols = np.flatnonzero(np.isfinite(heights).any(axis=0))
+        square = (hx0 + cols[0] * hs, hz0 + rows[0] * hs, hx0 + cols[-1] * hs, hz0 + rows[-1] * hs)
+        area = square if area is None else (min(area[0], square[0]), min(area[1], square[1]),
+                                            max(area[2], square[2]), max(area[3], square[3]))
+    if area is not None:
+        dropped = model.keep_within(reach_rect(area))
+        if dropped:
+            report["triangles beyond reach of the play area"] = dropped
+    if looks is not None:
+        # Ground drawn without a colour map is drawn in its colour through a texture of that colour: untextured
+        # ground the viewer shades white.
+        for name in model.parts:
+            if name.startswith("ground") and name not in model.textures:
+                faces = model.parts[name][0] if len(model.parts[name]) == 1 else np.concatenate(model.parts[name])
+                colours = np.concatenate(model.colours)
+                mean = colours[np.unique(faces)].mean(axis=0) if len(faces) else np.array(COLOURS["ground:terrain"])
+                model.textures[name] = np.full((4, 4, 3), np.clip(np.round(mean * 255), 0, 255), np.uint8)
     if looks is not None:
         report["textured sections"] = f"{looks.textured} of {looks.textured + looks.flat}"
         report["colour maps"] = sum(1 for v in looks.images.values() if v is not None)
     report["triangles"] = model.triangles()
     return model
+
+
+def legacy_category(mesh: str, materials: list[str]) -> str:
+    """`frostbitelevel.category`, and backdrop terrain by its mesh's name (`BACKDROP`, `BACKDROP_TERRAIN`): the
+    distant ground and mountains round the play area are ground."""
+    tail = mesh.rsplit("/", 1)[-1]
+    if BACKDROP.search(tail) and BACKDROP_TERRAIN.search(tail):
+        return BACKDROP_PART
+    return category(mesh, materials)
+
+
+def _card(sections, rows: np.ndarray) -> bool:
+    """Whether a mesh's sections, placed at `rows`, are pictures on cards (`frostbitelevel.is_card`)."""
+    from .frostbitelevel import place
+
+    points, faces, base = [], [], 0
+    for s in sections:
+        points.append(s.positions)
+        faces.append(s.faces + base)
+        base += len(s.positions)
+    return is_card(place(np.concatenate(points), rows), np.concatenate(faces))
 
 
 def write_legacy_level(model: LegacyLevelModel, out: str | Path, game: str) -> Path:
@@ -705,16 +842,17 @@ class LevelLooks:
         res_type = TEXTURE_RES[self.gen]
         self.res = {n: e for n, e in world.level.res.items() if e.res_type == res_type}
         self._materials: dict[str, list] = {}
+        self._folders: dict[str, list[str]] | None = None
         self.images: dict[str, np.ndarray | None] = {}
         self.textured = self.flat = 0
 
-    def _image(self, texture: str, shader: str):
+    def _image(self, texture: str, shader: str, largest: int = 0):
         from .legacytexture import cutout, texture_image
 
         if texture not in self.images:
             try:
                 rgba = texture_image(self.world.install, self.res, self.world.level.chunks, self.gen, texture,
-                                     self.largest, alpha=True)
+                                     max(largest, self.largest), alpha=True)
                 self.images[texture] = rgba if cutout(texture, shader, rgba) else np.ascontiguousarray(rgba[..., :3])
             except (UnsupportedFrostbite, ValueError, KeyError, OSError):
                 self.images[texture] = None
@@ -733,8 +871,72 @@ class LevelLooks:
         uvs = geometry.uvs
         if mat is not None and self.gen == "bf4" and "camo" in mat.textures and geometry.uvs2 is not None:
             uvs = geometry.uvs2
-        if mat is None or not mat.texture or uvs is None or self._image(mat.texture, mat.shader) is None:
+        texture = (mat.texture or self.named_map(mesh, mat.shader)) if mat is not None else None
+        # A backdrop terrain's map is one picture of kilometres of land: it is read larger.
+        tail = mesh.rsplit("/", 1)[-1]
+        largest = BACKDROP_SIDE if BACKDROP.search(tail) and BACKDROP_TERRAIN.search(tail) else 0
+        if texture is None or uvs is None or self._image(texture, mat.shader, largest) is None:
             self.flat += 1
             return None, None
         self.textured += 1
-        return mat.texture, np.asarray(uvs, np.float32)
+        return texture, np.asarray(uvs, np.float32)
+
+    def _folder(self, folder: str) -> list[str]:
+        if self._folders is None:
+            self._folders = {}
+            for name in self.res:
+                tail = name.rsplit("/", 1)[-1]
+                if COLOUR_NAME.search(tail) and not NOT_COLOUR.search(tail):
+                    self._folders.setdefault(name.rsplit("/", 1)[0], []).append(name)
+        return self._folders.get(folder, [])
+
+    def named_map(self, mesh: str, shader: str = "") -> str | None:
+        """
+        The colour map of a mesh whose material names none (its shader is a graph that keeps its textures to
+        itself, as the levels' backdrop terrain, mountains and skylines do): the colour map beside the mesh named
+        after it or its shader (`t_<mesh>_cs` for `<mesh>_mesh`, `t_<name>_d` for the shader `ss_<name>`), or, for
+        backdrop scenery, the only colour map in its folder. None when there is no such map.
+        """
+        folder, tail = mesh.rsplit("/", 1) if "/" in mesh else ("", mesh)
+        stems = [re.sub(r"_mesh$", "", tail)]
+        if shader:
+            stems.append(re.sub(r"^ss_", "", shader.rsplit("/", 1)[-1].lower()))
+        maps = self._folder(folder)
+        for stem in stems:
+            for name in maps:
+                own = name.rsplit("/", 1)[-1]
+                if re.fullmatch(rf"(t_)?{re.escape(stem)}_[a-z]+", own):
+                    return name
+        if BACKDROP.search(tail):
+            only = [n for n in maps if "distance" not in n.rsplit("/", 1)[-1]]
+            if len(only) == 1:
+                return only[0]
+        return None
+
+    def ground_colour(self, root: str) -> tuple[float, float, float] | None:
+        """
+        The colour of the level's flat ground: the median of the mean colours of the terrain's surface maps the
+        level holds (`.../terrain/...` in the level's own folder or the shared terrain folder; no masks, normals,
+        scattered meshes or distance maps). The shader graph that mixes them is not read, so where each lies is not
+        known; this is the colour the ground is drawn in where the game keeps no colour map.
+        """
+        from .legacytexture import texture_image
+
+        folder = root.rsplit("/", 1)[0] + "/"
+        colours = []
+        for name in sorted(self.res):
+            tail = name.rsplit("/", 1)[-1]
+            if not re.search(r"terrain[^/]*/", name):
+                continue
+            if not (name.startswith(folder) or name.startswith(SHARED_TERRAIN)):
+                continue
+            if not COLOUR_NAME.search(tail) or NOT_COLOUR.search(tail) or SURFACE_NOT.search(name):
+                continue
+            try:
+                image = texture_image(self.world.install, self.res, self.world.level.chunks, self.gen, name, 64)
+            except (UnsupportedFrostbite, ValueError, KeyError, OSError):
+                continue
+            colours.append(image[..., :3].reshape(-1, 3).mean(axis=0) / 255.0)
+        if not colours:
+            return None
+        return tuple(float(v) for v in np.median(colours, axis=0))

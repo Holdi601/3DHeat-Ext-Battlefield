@@ -45,11 +45,16 @@ the first time it needs them.
 
 | Part | What |
 |---|---|
-| `ground:terrain` | the heightfield: the play area at 1 to 3 m, the rest of the terrain square coarser; coloured by the game's colour map in Battlefield 1 and V and the Battlefield 3 levels that have one (with `--textures`: that map as its texture; `ground:terrain outside the colour map` for any of it the map does not cover), by slope in Battlefield 4 and where a level has no colour map |
+| `ground:terrain` | the heightfield: the play area at 1 to 3 m, the rest of the terrain square coarser; coloured by the game's colour map in Battlefield 1 and V and the Battlefield 3 levels that have one (with `--textures`: that map as its texture; `ground:terrain outside the colour map` for any of it the map does not cover), by slope in Battlefield 4 and where a level has no colour map (with `--textures`: that tint as a texture, its flat ground in the middle colour of the terrain's surface maps) |
+| `ground:terrain backdrop` | the distant terrain, ground and mountains the level places round the map, with the colour map beside the mesh (named after it or its shader) where its material names none; without one, in the ground's colour |
 | `structure:buildings`, `structure:props`, `structure:rocks`, `structure:trees`, `structure:infrastructure`, `water:water` | every mesh the level places, by what its asset path says it is, in flat colours; with `--textures`, one part per colour map, `<kind> t_<texture>` |
 
 Every part name ends in ` @battlefield-4/<Level>`, ` @battlefield-1/<Level>`, ` @battlefield-v/<Level>` or
 ` @battlefield-3/<Level>`.
+
+Left out: pictures on cards (skyline planes, matte paintings, smoke plumes: meshes so named, or whose triangles
+average over 20,000 m² and mostly stand upright), the upright skirts of a backdrop terrain, and anything more than
+2 km beyond the play area and the heightfield (distant backdrops, stray copies). The report counts each.
 The 3DHeat viewer reads that: a level loaded once is kept in its level
 library, and a table whose `map` column names that level is offered it, and
 gets it by itself when no level is loaded.

@@ -465,6 +465,10 @@ def _level(args) -> int:
         print(f"Navigation mesh: {model.navmesh}.")
     if model.blockout:
         print(f"{model.blockout:,} triangles of placeholder blockout sections left out.")
+    if model.beyond:
+        print(f"{model.beyond:,} triangles beyond reach of the play area left out.")
+    if model.skirts:
+        print(f"{model.skirts:,} upright backdrop skirts left out.")
     if placed.variations:
         print(
             f"{placed.variations:,} grouped copies placed in an object variation; "
