@@ -207,15 +207,20 @@ def _maps_bc2(game: Path) -> list[MapSource]:
 def _extract_bc2(game: Path, m: MapSource, out: Path, log) -> list[Path]:
     from . import cli
 
-    code = cli.main(["level", m.id, "--game", str(game), "-o", str(out / f"{m.id}.glb")])
+    code = cli.main(["level", m.id, "--game", str(game), "-o", str(out / f"{m.id}.glb"), "--textures"])
     if code != 0:
         raise RuntimeError(f"heat3d-battlefield-maps level exited {code}")
     return _outputs(out, m)
 
 
+#: Bad Company 2 levels written before this have untextured ground, which the viewer draws white.
+BC2_OUTPUT_VERSION = "0.13.1"
+
+
 def _bc2_game() -> GameSpec:
     return GameSpec(key="bc2", label=BC2[0], find=_bc2_finder, subdir=BC2[2], maps=_maps_bc2, extract=_extract_bc2,
-                    existing_outputs=_outputs, output_version="0.11.0", platforms=("windows-x64",))
+                    existing_outputs=_outputs, output_version=BC2_OUTPUT_VERSION,
+                    platforms=("windows-x64",))
 
 
 def _stems(m: MapSource) -> re.Pattern:
@@ -417,7 +422,8 @@ SPEC = Spec(
     # plumes) left out, far scenery kept within reach of the play area, backdrop terrain drawn as textured ground, and
     # Battlefield 4's terrain drawn through a texture. The vehicle packs are rewritten by `models`, whose units record
     # the tool's version (0.10.0 changed the vehicles only: camouflage, normal and roughness maps, variants).
-    # The Refractor games and Bad Company 2: 0.11.0, their first; their levels only (no catalogue or vehicle models).
+    # The Refractor games: 0.11.0, their first; Bad Company 2: 0.13.1, its ground drawn through a texture. Their
+    # levels only (no catalogue or vehicle models).
     games=[_game("bf6", _maps_modern, LEVELS_OUTPUT_VERSION),
            _game("bfv", _maps_legacy, LEVELS_OUTPUT_VERSION, content=False),
            _game("bf4", _maps_legacy, LEVELS_OUTPUT_VERSION), _game("bf1", _maps_legacy, LEVELS_OUTPUT_VERSION),

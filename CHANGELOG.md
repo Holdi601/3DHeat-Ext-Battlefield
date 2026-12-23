@@ -1,6 +1,15 @@
 # Changelog
 
-## 0.13.0 (unreleased)
+## 0.13.1 (unreleased)
+
+- Bad Company 2: the ground is drawn through a texture (with `--textures`, which the standalone program now passes):
+  each heightfield's slope tint baked into a colour map, the flat ground in the median colour of the level's
+  terrain layers, rather than by vertex colours alone, which the viewer drew white. The game's `ITexture`
+  resources are read (`read_itexture`, `decode_itexture`: BC1, BC2, BC3, BGRA and grey). The placed meshes keep
+  their flat colours: their colour maps are named only in the level's compiled shaders, which are not read.
+- Bad Company 2 levels extracted before are outdated (`BC2_OUTPUT_VERSION`).
+
+## 0.13.0
 
 - Levels of Battlefield 6, V, 4 and 1 lose the walls round their play area: pictures on cards (skyline planes,
   matte paintings, smoke plumes, billboards) are left out by name or by shape (triangles averaging over 20,000 m²,

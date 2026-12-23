@@ -143,10 +143,19 @@ side, z likewise by row, height = min y + raw * (max y - min y) / 65535. A
 level has one fine central heightfield (1 m a sample) and, on most levels,
 12 to 48 coarser ones round it; all are drawn.
 
-Not read: textures (the vertex layout past the position is the shader's, so
-texture coordinates are not found reliably, and `ITexture` is not
-implemented), water (`WaterMesh`), terrain materials, destruction states.
-The level's report says which.
+Textures
+--------
+ITexture (PC, little-endian): see `ITEXTURE_HEADER`; `decode_itexture`
+reads its colour formats. With `--textures` the ground is drawn as a
+texture: its slope tint baked over each heightfield, flat ground in the
+median colour of the level's terrain layers (`terrain_colour`). The layers
+themselves are blended by masks and compiled shaders, which are not read.
+
+Not read: the placed meshes' textures (a mesh's shaders name them, and the
+shaders are compiled into the level's `shaders/dx9_single.res`, which is not
+read; the vertex layout past the position is the shader's too, so texture
+coordinates are not found reliably), water (`WaterMesh`), terrain materials,
+destruction states. The level's report says which.
 """
 
 from __future__ import annotations
@@ -738,6 +747,108 @@ def heightfield_mesh(field_: Heightfield, max_side: int = GROUND_MAX) -> tuple[n
 
 
 # ---------------------------------------------------------------------------
+# Textures
+
+#: An ITexture resource's header (PC, little-endian), 92 bytes: version (3), type (0 2D, 1 cube), pixel format,
+#: flags, width, height, depth, mip count (u32 each), then fifteen mip sizes (u32, unused ones 0); the mips follow,
+#: largest first, and end the resource. Read off the game's textures: the mip sizes add up to the bytes after the
+#: header in every one, and the bytes a pixel of the largest mip tell the formats apart.
+ITEXTURE_HEADER = 92
+#: Pixel formats read: number -> (PIL `bcn` decoder number, bytes a 4 x 4 block), or None for 32-bit BGRA and
+#: 8-bit grey. 0 BC1 (colour maps, `_C`), 1 BC2, 2 BC3 (colour with alpha), 9 BGRA, 10 grey (masks). The others
+#: (18, 19, 20) are normal maps.
+ITEXTURE_FORMATS = {0: (1, 8), 1: (2, 16), 2: (3, 16), 9: None, 10: None}
+
+
+@dataclass
+class ITexture:
+    name: str
+    kind: int
+    format: int
+    width: int
+    height: int
+    sizes: tuple[int, ...]
+    data: bytes
+
+
+def read_itexture(data: bytes, name: str = "texture") -> ITexture:
+    """An ITexture resource's header and mips (see `ITEXTURE_HEADER`)."""
+    if len(data) < ITEXTURE_HEADER:
+        raise UnsupportedFrostbite(f"{name}: too short for a texture header")
+    version, kind, fmt, _flags, width, height, _depth, mips = struct.unpack_from("<8I", data, 0)
+    sizes = struct.unpack_from("<15I", data, 32)
+    if version != 3 or not 1 <= mips <= 15 or not 0 < width <= 16384 or not 0 < height <= 16384:
+        raise UnsupportedFrostbite(f"{name}: not an ITexture this reads (version {version}, {mips} mips)")
+    sizes = sizes[:mips]
+    if ITEXTURE_HEADER + sum(sizes) != len(data):
+        raise UnsupportedFrostbite(f"{name}: its mips ({sum(sizes)} bytes) do not end the resource")
+    return ITexture(name, kind, fmt, width, height, tuple(sizes), data[ITEXTURE_HEADER:])
+
+
+def decode_itexture(tex: ITexture, largest: int = 1 << 14) -> np.ndarray:
+    """The largest mip no wider or taller than `largest` (or the smallest), as 8-bit RGBA."""
+    from PIL import Image
+
+    if tex.kind != 0 or tex.format not in ITEXTURE_FORMATS:
+        raise UnsupportedFrostbite(f"{tex.name}: texture type {tex.kind}, format {tex.format} is not decoded")
+    at = 0
+    for level, size in enumerate(tex.sizes):
+        w, h = max(1, tex.width >> level), max(1, tex.height >> level)
+        if (w > largest or h > largest) and level < len(tex.sizes) - 1:
+            at += size
+            continue
+        raw = tex.data[at : at + size]
+        bc = ITEXTURE_FORMATS[tex.format]
+        if bc is not None:
+            n, block = bc
+            expected = max(1, (w + 3) // 4) * max(1, (h + 3) // 4) * block
+            if size != expected or w % 4 or h % 4:
+                raise UnsupportedFrostbite(f"{tex.name}: mip {level} holds {size} bytes, not {expected}")
+            return np.asarray(Image.frombytes("RGBA", (w, h), raw, "bcn", n))
+        bpp = 4 if tex.format == 9 else 1
+        if size != w * h * bpp:
+            raise UnsupportedFrostbite(f"{tex.name}: mip {level} holds {size} bytes, not {w * h * bpp}")
+        pixels = np.frombuffer(raw, np.uint8).reshape(h, w, bpp)
+        if bpp == 1:
+            return np.concatenate([np.repeat(pixels, 3, axis=2), np.full((h, w, 1), 255, np.uint8)], axis=2)
+        return np.ascontiguousarray(pixels[..., [2, 1, 0, 3]])
+    raise UnsupportedFrostbite(f"{tex.name}: no mip to decode")
+
+
+#: Maps in a terrain's `textures` folder that are no layer's colour (normal maps are told apart by their format):
+#: masks, the packed `_ambientocclusion` map, the sky, the environment map and water.
+NOT_TERRAIN_COLOUR = re.compile(r"_(n|nm|s|rgbm|ocrgb)$|mask|ambientocclusion|sky|envmap|water|foam", re.I)
+#: ITexture formats that hold colours (`ITEXTURE_FORMATS`); 18 to 20 are normal maps.
+COLOUR_FORMATS = (0, 1, 2)
+
+
+def terrain_colour(files, folder: str, side: int = 64) -> tuple[float, float, float] | None:
+    """
+    The colour of a level's ground: the median of the mean colours of its terrain layers' colour maps (the maps in
+    `folder`, the terrain's `textures`, of a colour format and not `NOT_TERRAIN_COLOUR`; named `_c` on some levels,
+    not on others), each decoded no larger than `side`; None without one. The game paints its ground from these
+    layers through masks and compiled shaders that are not read, so the level's ground gets their colour, tinted
+    by slope.
+    """
+    items = [(a, e) for a, e in files.with_prefix(folder, "ITexture")
+             if "/" not in _norm(e.path)[len(_norm(folder)):].strip("/")
+             and not NOT_TERRAIN_COLOUR.search(_stem(_norm(e.path)).rsplit("/", 1)[-1])]
+    means = []
+    for (_archive, entry), data in zip(items, files.read(items)):
+        try:
+            texture = read_itexture(data, entry.path)
+            if texture.format not in COLOUR_FORMATS:
+                continue
+            pixels = decode_itexture(texture, side)
+        except (UnsupportedFrostbite, ValueError, struct.error):
+            continue
+        means.append(pixels[..., :3].reshape(-1, 3).mean(0) / 255.0)
+    if not means:
+        return None
+    return tuple(float(c) for c in np.median(np.array(means), 0))
+
+
+# ---------------------------------------------------------------------------
 # The install
 
 
@@ -1300,6 +1411,21 @@ def terrain_fields(files: Bc2Files, placed: Bc2Placed | None, report: dict) -> l
     return sorted(fields, key=lambda f: -f.side)
 
 
+def painted_heightfield(f: Heightfield, points: np.ndarray, flat=None) -> tuple[str, np.ndarray, np.ndarray]:
+    """
+    (part, image, uvs) for a heightfield's mesh (`heightfield_mesh`): its slope tint baked into a colour map
+    (`legacylevel.baked_colour_map`, flat ground in `flat`), laid over it as the other Battlefield games lay their
+    ground's. Drawn by vertex colours alone, the viewer showed the ground white.
+    """
+    from .legacylevel import baked_colour_map
+
+    rgb, x0, z0, s = baked_colour_map(f.heights.astype(np.float32), float(f.lo[0]), float(f.lo[2]), f.spacing, flat)
+    h, w = rgb.shape[:2]
+    u = ((points[:, 0] - x0) / s + 0.5) / w
+    v = ((points[:, 2] - z0) / s + 0.5) / h
+    return "ground:terrain", rgb, np.stack([u, v], 1).astype(np.float32)
+
+
 def build_bc2_level(install, name: str, textures: int = 0, budget: int = BUDGET, log=print):
     """
     A Bad Company 2 level as a `legacylevel.LegacyLevelModel`: its placed
@@ -1325,7 +1451,8 @@ def build_bc2_level(install, name: str, textures: int = 0, budget: int = BUDGET,
     for item in missing:
         report[f"missing {item}"] = "its content is left out"
     if textures:
-        report["colour maps"] = "not read for this game (the ITexture resource is not implemented); flat colours"
+        report["colour maps"] = ("the placed meshes' are not read (their shaders name them, and the shaders are "
+                                 "compiled); flat colours by kind")
     report["water"] = "not read (WaterMesh is not implemented)"
 
     problems = []
@@ -1408,12 +1535,25 @@ def build_bc2_level(install, name: str, textures: int = 0, budget: int = BUDGET,
     # Terrain.
     fields = terrain_fields(files, placed, report)
     if fields:
-        for f in fields:
+        flat = None
+        if textures:
+            folder = placed.terrain[0].rsplit("/", 1)[0] if placed is not None and placed.terrain else "terrains"
+            flat = terrain_colour(files, f"{folder}/textures/")
+        for n, f in enumerate(fields):
             points, faces = heightfield_mesh(f)
-            model.add("ground:terrain", points, faces, np.array(COLOURS["ground:terrain"], np.float32))
+            if not textures:
+                model.add("ground:terrain", points, faces, np.array(COLOURS["ground:terrain"], np.float32))
+                continue
+            part, image, uvs = painted_heightfield(f, points, flat)
+            part = part if n == 0 else f"{part} {n + 1}"
+            model.textures[part] = image
+            model.add(part, points, faces, np.array(flat or COLOURS["ground:terrain"], np.float32), uvs)
         main = fields[0]
         model.heightfield = (main.heights, float(main.lo[0]), float(main.lo[2]), main.spacing)
         report["terrain"] = f"{len(fields)} heightfields, the finest {main.side}x{main.side} at {main.spacing:g} m"
+        if textures:
+            report["terrain"] += (", tinted by slope as a texture, in the colour of the level's terrain layers"
+                                  if flat else ", tinted by slope as a texture (no terrain layer's colour map read)")
     else:
         problems.append("no TerrainHeightfield resource in the level's archives")
         report["terrain"] = "none"

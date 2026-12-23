@@ -28,7 +28,7 @@ and [Battlefield 1942, Vietnam, 2 and 2142 levels](https://holdi601.github.io/3D
 | Battlefield 4 | terrain, placed meshes, colour maps | yes |
 | Battlefield Hardline | read as Battlefield 4 is | no: untested, needs the game installed |
 | Battlefield 3 | terrain (with its colour map where the level has one), placed meshes, colour maps | yes |
-| Battlefield: Bad Company 2 | terrain, placed meshes (flat colours) | yes |
+| Battlefield: Bad Company 2 | terrain (a texture of its slope tint), placed meshes (flat colours) | yes |
 | Battlefield 2142 | terrain (with its colour map), placed meshes, colour maps, water | yes |
 | Battlefield 2 | terrain (with its colour map), placed meshes, colour maps, water | yes |
 | Battlefield Heroes | read as Battlefield 2 is | no: untested, needs the game installed |

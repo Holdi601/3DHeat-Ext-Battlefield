@@ -161,9 +161,15 @@ heat3d-battlefield-maps level all --game "<the Bad Company 2 folder>" -o levels/
   still writes one by name.
 - `level <name>` writes `<Level>.glb` to `battlefield-bad-company-2`: the
   terrain (the play area at 1 m, coarser rings round it) and every placed
-  mesh, in flat colours by kind. Textures and water are not read: past the
-  position, a vertex's layout belongs to its shader, so texture coordinates
-  cannot be found reliably.
+  mesh, in flat colours by kind. With `--textures` (the standalone program
+  passes it) the ground is a texture: its slope tint baked over each
+  heightfield, the flat ground in the median colour of the level's terrain
+  layers. The game blends those layers through masks and compiled shaders,
+  which are not read, so the ground shows no roads or fields. The placed
+  meshes' textures and water are not read: a mesh's colour maps are named
+  only in the level's compiled shaders, and past the position a vertex's
+  layout belongs to its shader, so texture coordinates cannot be found
+  reliably.
 - Expect 10 to 40 seconds and 100 to 220 MB a level (4 to 7 million triangles).
 
 How it is read (`frostbite15.py`): a level folder sits in

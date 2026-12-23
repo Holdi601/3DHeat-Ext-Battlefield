@@ -9,6 +9,7 @@ from heat3d_ext_battlefield.app.manifest import Manifest, game_status
 from heat3d_ext_battlefield.app.spec import GameSpec, MapSource, Spec
 from heat3d_ext_battlefield.modelpack import UNIT_VERSION
 from heat3d_ext_battlefield.standalone_spec import (
+    BC2_OUTPUT_VERSION,
     LEVELS_OUTPUT_VERSION,
     MODELS_OUTPUT_FORMAT,
     MODELS_OUTPUT_VERSION,
@@ -32,6 +33,14 @@ def test_frostbite_levels_from_before_the_scenery_fixes_are_outdated():
         assert by_key[key].output_version == LEVELS_OUTPUT_VERSION
     assert tuple(int(v) for v in LEVELS_OUTPUT_VERSION.split(".")) >= (0, 13, 0)
     assert tuple(int(v) for v in LEVELS_OUTPUT_VERSION.split(".")) <= tuple(int(v) for v in SPEC.version.split("."))
+
+
+def test_bc2_levels_from_before_the_textured_ground_are_outdated():
+    # 0.13.1 drew Bad Company 2's ground through a texture: a level extracted by 0.13.0 or before must be outdated.
+    bc2 = {g.key: g for g in SPEC.games}["bc2"]
+    assert bc2.output_version == BC2_OUTPUT_VERSION
+    assert tuple(int(v) for v in BC2_OUTPUT_VERSION.split(".")) >= (0, 13, 1)
+    assert tuple(int(v) for v in BC2_OUTPUT_VERSION.split(".")) <= tuple(int(v) for v in SPEC.version.split("."))
 
 
 def _install(tmp_path: Path):

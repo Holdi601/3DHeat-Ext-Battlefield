@@ -7,6 +7,7 @@ is used: every archive, partition, mesh and heightfield here is made up.
 from __future__ import annotations
 
 import gzip
+import json
 import struct
 from pathlib import Path
 
@@ -18,12 +19,15 @@ from heat3d_ext_battlefield.frostbite import UnsupportedFrostbite
 from heat3d_ext_battlefield.frostbite15 import (
     Bc2Install,
     FbrbArchive,
+    ITEXTURE_HEADER,
     build_bc2_level,
+    decode_itexture,
     extract_fbrb,
     heightfield_mesh,
     list_fbrb,
     read_dbx,
     read_heightfield,
+    read_itexture,
     read_meshdata,
     split_ref,
 )
@@ -379,7 +383,7 @@ def _write(folder: Path, name: str, data: bytes) -> None:
 
 
 def bc2_install(root: Path, group: bool = False, terrain: bool = True, level: bool = True, enums=(3, 1),
-                ambient: bool = False, object_set: bool = False) -> Path:
+                ambient: bool = False, object_set: bool = False, terrain_files=()) -> Path:
     """
     The game's layout: `Dist/win32/levels/<level>` and the newer `Package/levels/<level>`. MP_001 lists the
     blueprint and mesh it takes from `mp_common` with flags 0; a campaign level and the common folder are not
@@ -400,6 +404,7 @@ def bc2_install(root: Path, group: bool = False, terrain: bool = True, level: bo
              heightfield(4, lo=(64.0, 10.0, -64.0), hi=(192.0, 110.0, 64.0))),
             # Another level's terrain in the same archive is not this level's.
             ("Terrains/mp_009/MP_009.Heightfield-000.res", "TerrainHeightfield", heightfield(16)),
+            *terrain_files,
         ]))
     _write(dist / "mp_common", "level-00.fbrb", fbrb([
         ("Objects/Box/Box.dbx", "<non-resource>", blueprint_dbx()),
@@ -550,3 +555,114 @@ def test_effect_cards_outside_fx_are_left_out(tmp_path):
                              (card + "_lod0_data.res", "MeshData", meshdata(BOX, BOX_FACES))]))
     model = build_bc2_level(root, "MP_001")
     assert model.report["placed meshes"] == 0 and list(model.parts) == ["ground:terrain"]
+
+
+# --- textures ---------------------------------------------------------------------------
+
+
+def itexture(fmt: int, width: int, height: int, mips: list[bytes], kind: int = 0) -> bytes:
+    """An ITexture resource: the 92-byte header, then its mips, largest first."""
+    sizes = [len(m) for m in mips] + [0] * (15 - len(mips))
+    head = struct.pack("<8I", 3, kind, fmt, 0, width, height, 1, len(mips)) + struct.pack("<15I", *sizes)
+    assert len(head) == ITEXTURE_HEADER
+    return head + b"".join(mips)
+
+
+def bc1(width: int, height: int, rgb565: int) -> bytes:
+    """BC1 blocks of one colour: both end points that colour, every index 0."""
+    return struct.pack("<HHI", rgb565, rgb565, 0) * ((width // 4) * (height // 4))
+
+
+def test_itexture_bc1_picks_the_largest_mip_that_fits():
+    tex = read_itexture(itexture(0, 8, 8, [bc1(8, 8, 0x07E0), bc1(4, 4, 0xF800)]), "t")
+    assert (tex.width, tex.height, tex.sizes) == (8, 8, (32, 8))
+    full = decode_itexture(tex)
+    assert full.shape == (8, 8, 4) and full[0, 0].tolist() == [0, 255, 0, 255]
+    small = decode_itexture(tex, largest=4)
+    assert small.shape == (4, 4, 4) and small[0, 0].tolist() == [255, 0, 0, 255]
+
+
+def test_itexture_bgra_and_grey():
+    bgra = decode_itexture(read_itexture(itexture(9, 4, 4, [bytes([10, 20, 30, 40]) * 16])))
+    assert bgra[3, 3].tolist() == [30, 20, 10, 40]
+    grey = decode_itexture(read_itexture(itexture(10, 4, 4, [bytes([77]) * 16])))
+    assert grey[0, 0].tolist() == [77, 77, 77, 255]
+
+
+def test_itexture_that_does_not_add_up_is_refused():
+    data = itexture(0, 8, 8, [bc1(8, 8, 0x07E0)])
+    with pytest.raises(UnsupportedFrostbite, match="do not end the resource"):
+        read_itexture(data + b"\0", "t")
+    with pytest.raises(UnsupportedFrostbite, match="not decoded"):
+        decode_itexture(read_itexture(itexture(18, 4, 4, [bytes(8)])))  # a normal map
+    with pytest.raises(UnsupportedFrostbite, match="holds 8 bytes"):
+        decode_itexture(read_itexture(itexture(2, 4, 4, [bytes(8)])))  # BC3 takes 16 bytes a block
+
+
+#: The level's terrain layers: two colour maps (green, named `_c`, and blue, not), and red maps that are no layer's
+#: colour: a normal map by its name, one by its format, the packed occlusion map, the sky, and a prop's map in a
+#: folder below.
+RED = itexture(0, 8, 8, [bc1(8, 8, 0xF800)])
+LAYERS = (
+    ("Terrains/mp_001/textures/mp01_layera_c.res", "ITexture", itexture(0, 8, 8, [bc1(8, 8, 0x07E0)])),
+    ("Terrains/mp_001/textures/mp01_layerb.res", "ITexture", itexture(0, 8, 8, [bc1(8, 8, 0x001F)])),
+    ("Terrains/mp_001/textures/mp01_layera_n.res", "ITexture", RED),
+    ("Terrains/mp_001/textures/mp01_layerb_bump.res", "ITexture", itexture(18, 8, 8, [bc1(8, 8, 0xF800)])),
+    ("Terrains/mp_001/textures/mp01_ambientocclusion.res", "ITexture", RED),
+    ("Terrains/mp_001/textures/mp01_sky.res", "ITexture", RED),
+    ("Terrains/mp_001/textures/props/mp01_crate_c.res", "ITexture", RED),
+)
+
+
+def test_bc2_ground_is_a_texture_in_its_layers_colour(tmp_path):
+    """The viewer draws untextured ground white: with textures, every heightfield is a texture over its whole mesh."""
+    root = bc2_install(tmp_path / "game", terrain_files=LAYERS)
+    plain = build_bc2_level(root, "MP_001")
+    assert not plain.textures and "ground:terrain 2" not in plain.parts
+    model = build_bc2_level(root, "MP_001", textures=512)
+    assert sorted(model.textures) == ["ground:terrain", "ground:terrain 2"]
+    assert "in the colour of the level's terrain layers" in model.report["terrain"]
+    points = np.concatenate(model.points)
+    uvs = np.concatenate(model.uvs)
+    for part in model.textures:
+        used = np.unique(np.concatenate(model.parts[part]))
+        assert (uvs[used] > 0).all() and (uvs[used] < 1).all()
+        # Flat ground in the median of the two colour maps (normal maps and the packed map left out).
+        image = model.textures[part]
+        assert image[..., 1].min() >= 126 and image[..., 2].min() >= 126 and image[..., 0].max() == 0
+    # The finest field's texel under a point is the one baked for that point.
+    first = np.unique(np.concatenate(model.parts["ground:terrain"]))
+    image = model.textures["ground:terrain"]
+    h, w = image.shape[:2]
+    cols = np.floor(uvs[first, 0] * w).astype(int)
+    rows = np.floor(uvs[first, 1] * h).astype(int)
+    assert (cols == np.round((points[first, 0] + 64) / 16)).all()
+    assert (rows == np.round((points[first, 2] + 64) / 16)).all()
+
+
+def test_bc2_ground_without_layer_maps_is_still_a_texture(tmp_path):
+    model = build_bc2_level(bc2_install(tmp_path / "game"), "MP_001", textures=512)
+    assert sorted(model.textures) == ["ground:terrain", "ground:terrain 2"]
+    assert "no terrain layer's colour map read" in model.report["terrain"]
+
+
+def test_bc2_level_glb_has_its_ground_textured(tmp_path):
+    root = bc2_install(tmp_path / "game", terrain_files=LAYERS)
+    out = tmp_path / "MP_001.glb"
+    assert cli.main(["level", "mp_001", "--install", str(root), "-o", str(out), "--textures"]) == 0
+    raw = out.read_bytes()
+    doc = json.loads(raw[20 : 20 + struct.unpack_from("<I", raw, 12)[0]])
+    assert len(doc["images"]) == 2
+    # The two heightfields' parts carry texture coordinates; the box has no colour map.
+    textured = [p for m in doc["meshes"] for p in m["primitives"] if "TEXCOORD_0" in p["attributes"]]
+    assert len(textured) == 2
+
+
+def test_app_extracts_bc2_levels_with_textures(tmp_path, monkeypatch):
+    from heat3d_ext_battlefield import standalone_spec
+    from heat3d_ext_battlefield.app.spec import MapSource
+
+    calls = []
+    monkeypatch.setattr(cli, "main", lambda argv: calls.append(argv) or 0)
+    standalone_spec._extract_bc2(tmp_path, MapSource("MP_001", "MP_001", []), tmp_path, print)
+    assert "--textures" in calls[0]
