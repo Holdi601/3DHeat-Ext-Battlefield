@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import struct
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,14 @@ from heat3d_ext_battlefield.app import entry, paths
 from heat3d_ext_battlefield.standalone_spec import SPEC
 
 from . import frostbite_fixtures as fx
+
+
+def glb_bytes(payload: bytes = b"") -> bytes:
+    """A whole glTF 2.0 binary carrying `payload` (the app refuses an empty or broken .glb)."""
+    js = b'{"asset":{"version":"2.0"}}' + b" " * 1
+    b = payload + b"\0" * (-len(payload) % 4)
+    body = struct.pack("<II", len(js), 0x4E4F534A) + js + struct.pack("<II", len(b), 0x004E4942) + b
+    return struct.pack("<4sII", b"glTF", 2, 12 + len(body)) + body
 
 
 def bf6_level(root: Path, name: str) -> Path:
@@ -73,7 +82,7 @@ def test_install_that_gains_a_level(steam, tmp_path, monkeypatch, capsys):
     def fake_extract(game, m, out, log):
         out.mkdir(parents=True, exist_ok=True)
         glb = out / f"{m.id.upper()}.glb"  # named as the game names the level
-        glb.write_bytes(b"glb")
+        glb.write_bytes(glb_bytes(b"glb"))
         return [glb]
 
     for g in SPEC.games:
@@ -100,7 +109,7 @@ def test_untracked_level_is_current_when_newer_else_outdated(steam, tmp_path, ca
     out = tmp_path / "levels" / "battlefield-4"
     out.mkdir(parents=True)
     glb = out / "MP_Bravo.glb"
-    glb.write_bytes(b"old")
+    glb.write_bytes(glb_bytes(b"old"))
     assert [p.name for p in standalone_spec._outputs(out, SPEC.games[1].maps(steam["bf4"])[0])] == ["MP_Bravo.glb"]
     maps = {m["id"]: (m["state"], m.get("untracked")) for m in games(capsys)["bf4"]["maps"]}
     assert maps["mp_bravo"] == ("current", True) and maps["mp_charlie"][0] == "new"

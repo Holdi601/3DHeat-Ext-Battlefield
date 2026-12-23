@@ -11,6 +11,9 @@
 
 ## 0.13.0
 
+- An extract that writes an empty or broken .glb (or any other empty file) is no longer recorded as
+  installed: the map fails with "<file>: empty or broken glTF, not installed", and the status shows such a
+  file already in the levels folder as `changed`, so the program offers to extract it again.
 - Levels of Battlefield 6, V, 4 and 1 lose the walls round their play area: pictures on cards (skyline planes,
   matte paintings, smoke plumes, billboards) are left out by name or by shape (triangles averaging over 20,000 m²,
   mostly upright), where they stood as flat walls hundreds of metres high; so are a terrain backdrop's upright

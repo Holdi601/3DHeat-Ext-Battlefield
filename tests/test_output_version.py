@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import struct
 from pathlib import Path
 
 from heat3d_ext_battlefield.app import entry
@@ -15,6 +16,14 @@ from heat3d_ext_battlefield.standalone_spec import (
     MODELS_OUTPUT_VERSION,
     SPEC,
 )
+
+
+def glb_bytes(payload: bytes = b"") -> bytes:
+    """A whole glTF 2.0 binary carrying `payload` (the app refuses an empty or broken .glb)."""
+    js = b'{"asset":{"version":"2.0"}}' + b" " * 1
+    b = payload + b"\0" * (-len(payload) % 4)
+    body = struct.pack("<II", len(js), 0x4E4F534A) + js + struct.pack("<II", len(b), 0x004E4942) + b
+    return struct.pack("<4sII", b"glTF", 2, 12 + len(body)) + body
 
 
 def test_models_output_version_follows_the_unit_format():
@@ -53,8 +62,8 @@ def _install(tmp_path: Path):
     levels = tmp_path / "levels"
     out = levels / "bf1"
     out.mkdir(parents=True)
-    for name in ("mp_alps.glb", "catalog.json"):
-        (out / name).write_bytes(b"x")
+    (out / "mp_alps.glb").write_bytes(glb_bytes(b"x"))
+    (out / "catalog.json").write_bytes(b"x")
 
     g = GameSpec(
         "bf1", "Battlefield 1", lambda given: game, subdir="bf1",
