@@ -1076,14 +1076,15 @@ def test_a_block_s_tint_is_each_family_s_first_value_that_is_not_neutral():
 def test_a_grey_map_takes_its_tint_and_a_coloured_one_keeps_its_colour():
     from types import SimpleNamespace
 
-    from heat3d_ext_battlefield.frostbitelevel import _tinted
+    from heat3d_ext_battlefield.frostbitelevel import _tint
 
     model = SimpleNamespace(images={"grey": np.full((4, 4, 3), 200, np.uint8), "red": np.zeros((4, 4, 3), np.uint8)})
     model.images["red"][..., 0] = 200
-    name = _tinted(model, "grey", (1.0, 0.5, 0.25))
-    assert name != "grey" and model.images[name][0, 0, 0] == 200 > model.images[name][0, 0, 1] > model.images[name][0, 0, 2]
-    assert _tinted(model, "red", (1.0, 0.5, 0.25)) == "red"
-    assert _tinted(model, "grey", None) == "grey"
+    # The grey map is drawn in the tint (through its vertices); no image is made for it.
+    assert _tint(model, "grey", (1.0, 0.5, 0.25)) == (1.0, 0.5, 0.25)
+    assert set(model.images) == {"grey", "red"}
+    assert _tint(model, "red", (1.0, 0.5, 0.25)) is None
+    assert _tint(model, "grey", None) is None
 
 
 def test_a_palette_vertex_draws_its_swatch_s_centre():

@@ -11,6 +11,7 @@ from heat3d_ext_battlefield.app.spec import GameSpec, MapSource, Spec
 from heat3d_ext_battlefield.modelpack import UNIT_VERSION
 from heat3d_ext_battlefield.standalone_spec import (
     BC2_OUTPUT_VERSION,
+    BF6_LEVELS_OUTPUT_VERSION,
     LEVELS_OUTPUT_VERSION,
     MODELS_OUTPUT_FORMAT,
     MODELS_OUTPUT_VERSION,
@@ -38,10 +39,20 @@ def test_frostbite_levels_from_before_the_scenery_fixes_are_outdated():
     # 0.13.0 redid the Frostbite levels (cards, far scenery, backdrop terrain, Battlefield 4's ground): one extracted
     # by 0.12.0 or before must count as outdated.
     by_key = {g.key: g for g in SPEC.games}
-    for key in ("bf6", "bfv", "bf4", "bf1"):
+    for key in ("bfv", "bf4", "bf1"):
         assert by_key[key].output_version == LEVELS_OUTPUT_VERSION
+    assert by_key["bf6"].output_version == BF6_LEVELS_OUTPUT_VERSION
     assert tuple(int(v) for v in LEVELS_OUTPUT_VERSION.split(".")) >= (0, 13, 0)
     assert tuple(int(v) for v in LEVELS_OUTPUT_VERSION.split(".")) <= tuple(int(v) for v in SPEC.version.split("."))
+
+
+def test_battlefield_6_levels_from_before_the_palette_buildings_are_outdated():
+    # 0.13.2 drew Battlefield 6's palette buildings through their facade and roof arrays and moved block tints into
+    # the vertices: a level extracted by 0.13.1 or before must be outdated; the other games' levels are unchanged.
+    by_key = {g.key: g for g in SPEC.games}
+    assert tuple(int(v) for v in by_key["bf6"].output_version.split(".")) >= (0, 13, 2)
+    assert tuple(int(v) for v in BF6_LEVELS_OUTPUT_VERSION.split(".")) <= tuple(int(v) for v in SPEC.version.split("."))
+    assert by_key["bf4"].output_version == LEVELS_OUTPUT_VERSION == "0.13.0"
 
 
 def test_bc2_levels_from_before_the_textured_ground_are_outdated():

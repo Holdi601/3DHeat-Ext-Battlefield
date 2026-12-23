@@ -550,9 +550,37 @@ only candidates are shared detail maps stays flat-coloured.
 **Palettes.** A backdrop's buildings take their colours from a palette, 256 x
 256 texels of 16 x 16 swatches: each vertex carries four bytes (usage `0x1E`)
 whose first two say where in the palette its colour is, x and y out of 255.
-`level` draws such a section with the palette as its texture, each vertex at
-the centre of its swatch. Drawn so, a level's backdrop blocks come out in
-pastel walls, terracotta and dark windows where they were plain white.
+Where the block names no more than the palette, `level` draws such a section
+with the palette as its texture, each vertex at the centre of its swatch.
+
+In Battlefield 6's city levels the blocks of backdrop buildings (whole city
+blocks in a few meshes) also name two 2D texture arrays (header type 3, the
+slice count at +28; the chunk holds each mip of every slice in turn): facades
+(five slices, four of them facades and one blank) and roofs (two slices). A
+slice is not colour: red and green are a normal, blue a detail shade, and the
+alpha one of six surfaces in steps of a fifth (plaster, trim, glass, window
+recesses, balconies, frames). The block's parameters match: a float 5.0, an
+int 4 (facades) and an int 2 (roofs). The four bytes are the same on every
+corner of a triangle but the third:
+
+| Face | Fourth byte | First | Second | Third |
+|---|---|---|---|---|
+| wall | 0 | palette column out of 256; its quarter is the facade slice | 0 | 0 at the bottom, 255 at the top |
+| roof | 8 | swatch x; its half is the roof slice | swatch y (the lower half) | a gradient across the roof |
+
+The palette's upper half is six bands of rows, laid out round a tenth of its
+height a surface (0, 0.1, ... 0.5): a surface's colour is the column's swatch
+in its row. `level` bakes one image per column a level's walls use (the
+column's facade slice, each texel the swatch of its surface times its detail
+over the slice's median, in linear light) and one per roof slice (its detail
+as grey), and draws them through the meshes' own coordinates, which tile a
+floor of windows a step. The palette's lower half is a ramp from black to
+white in sixteen even linear steps, which roofs pick at random: taken as a
+colour, one roof in sixteen was black, so it only varies a roof's brightness
+(0.7 to 1, in the vertices; see Tints). That and the band rule are read off
+the data, not the game's shaders, which are not read; the third byte is not
+used. Drawn through the palette alone, every face was one flat colour: 57% of
+one level's building surface was plain boxes.
 
 **Overlays.** Large objects tile a trim sheet through their first texture
 coordinates and lay an overlay over it through the second, which lie within
@@ -578,8 +606,14 @@ several values, one per channel of a mask, most of them neutral, and a value
 with a channel near nothing (pure green on brick facades) selects a mask's
 channel rather than paints. `level` multiplies a grey colour map, in linear
 light, by each family's first value that is neither neutral nor such a
-selector, over its neutral one, and keeps the result as a texture of
-its own; a map with colour is left as it is. The rule is the exporter's own:
+selector, over its neutral one; a map with colour is left as it is. The
+map stays one image: the tint is the vertices' `COLOR_0` and the material is
+flagged `extras.tintByVertexColor`, so the viewer multiplies the texture by it
+(written as the tint raised to 1/2.2, since the viewer multiplies the stored
+sRGB texel). A tint above 1 in a channel (up to 2) goes to a brightened copy
+of the map, by the largest such tint the map takes in the level, the rest of
+the tint in the vertices. In one level that made 68 brightened copies where
+baking each tint had made 182 tinted ones (one plaster trim map alone 36). The rule is the exporter's own:
 which channel of a mask takes which tint is not read. In one level it took
 the share of structure triangles drawn near white from 19.4% to 3.9%.
 

@@ -5,7 +5,7 @@ Textures
 --------
 A Texture res is a 180-byte header; the pixels are in a chunk::
 
-    +8   type (0 a 2D texture), pixel format
+    +8   type (0 a 2D texture, 3 a 2D array), pixel format
     +22  width, height, depth, slices (u16)
     +30  mip count, first mip (u8)
     +40  the chunk's GUID
@@ -16,8 +16,11 @@ A Texture res is a 180-byte header; the pixels are in a chunk::
 
 The chunk is the mip chain, largest first — for some textures without its
 largest levels, which ship in another package; the chunk's length says where it
-starts, since it is always the sum of the sizes from some mip down. The pixel
-formats were identified by decoding them and looking: 67 and 66 are BC7 (sRGB
+starts, since it is always the sum of the sizes from some mip down. The sizes
+are one slice's: an array's chunk holds each mip of every slice in turn, the
+largest mip of slice 0, of slice 1, ..., then the next mip of each (read
+slice by slice, a facade array's slices came out as strips of each other).
+The pixel formats were identified by decoding them and looking: 67 and 66 are BC7 (sRGB
 and linear, 1 byte a pixel), 61 and 60 BC3, 57, 56 and 55 BC1. A BC7 colour map
 of a plastic tank decodes to the tank's texture sheet; read as BC3 the same
 bytes are noise.
@@ -144,6 +147,8 @@ class TextureInfo:
     #: The chunk holding the largest mips when `chunk` lacks them: they ship in
     #: a high-resolution pack, in a table of their own (+164 in the header).
     detail: bytes = b""
+    #: Slices of a 2D array (kind 3); 1 for a plain texture.
+    slices: int = 1
 
 
 def read_texture_header(res: bytes, name: str = "texture") -> TextureInfo:
@@ -154,7 +159,8 @@ def read_texture_header(res: bytes, name: str = "texture") -> TextureInfo:
     mips = res[30]
     sizes = struct.unpack_from("<15I", res, 56)[: max(1, min(mips, 15))]
     detail = res[164:180] if len(res) >= 180 and any(res[164:180]) else b""
-    return TextureInfo(name, kind, fmt, width, height, mips, res[40:56], sizes, detail)
+    (slices,) = struct.unpack_from("<H", res, 28)
+    return TextureInfo(name, kind, fmt, width, height, mips, res[40:56], sizes, detail, max(1, slices))
 
 
 def decode_texture(info: TextureInfo, chunk: bytes, largest: int, alpha: bool = False) -> np.ndarray:
@@ -184,6 +190,41 @@ def decode_texture(info: TextureInfo, chunk: bytes, largest: int, alpha: bool = 
             image = Image.frombytes("L" if n == 4 else "RGBA", (w, h), chunk[at : at + expected], "bcn", n)
             return np.asarray(image.convert("RGBA" if alpha else "RGB"))
         at += info.sizes[level]
+    raise UnsupportedFrostbite(f"{info.name}: no mip to decode")
+
+
+TEXTURE_ARRAY = 3
+
+
+def decode_texture_array(info: TextureInfo, chunk: bytes, largest: int) -> list[np.ndarray]:
+    """
+    Every slice of a 2D array texture, as 8-bit RGBA: the largest mip the
+    chunk holds that is no wider or taller than `largest`. The chunk holds the
+    chain mip by mip, each mip once per slice (see the module's notes).
+    """
+    from PIL import Image
+
+    n = BC_FORMATS.get(info.format)
+    if n is None:
+        raise UnsupportedFrostbite(f"{info.name}: pixel format {info.format} is not decoded")
+    slices = info.slices
+    first = next((k for k in range(len(info.sizes)) if slices * sum(info.sizes[k:]) == len(chunk)), None)
+    if first is None:
+        raise UnsupportedFrostbite(f"{info.name}: the chunk is no tail of the mip chain of {slices} slices")
+    at = 0
+    for level in range(first, len(info.sizes)):
+        w, h = max(1, info.width >> level), max(1, info.height >> level)
+        if (w <= largest and h <= largest) or level == len(info.sizes) - 1:
+            expected = max(1, (w + 3) // 4) * max(1, (h + 3) // 4) * _BLOCK_BYTES[n]
+            if expected != info.sizes[level]:
+                raise UnsupportedFrostbite(f"{info.name}: mip {level} holds {info.sizes[level]} bytes, not {expected}")
+            out = []
+            for s in range(slices):
+                part = chunk[at + s * expected : at + (s + 1) * expected]
+                image = Image.frombytes("L" if n == 4 else "RGBA", (w, h), part, "bcn", n)
+                out.append(np.asarray(image.convert("RGBA")))
+            return out
+        at += slices * info.sizes[level]
     raise UnsupportedFrostbite(f"{info.name}: no mip to decode")
 
 
@@ -316,6 +357,22 @@ class MaterialLinks:
             if "palette" in n.rsplit("/", 1)[-1].lower() and n in self.headers and self.headers[n].kind == 0:
                 return n
         return None
+
+    def palette_arrays(self, key: bytes) -> tuple[str, str | None] | None:
+        """
+        The facade and roof arrays a palette building's block names with its
+        palette (see `frostbitelevel.palette_building`): its 2D array textures,
+        the one named for roofs the roof array. None without a facade array.
+        """
+        arrays = sorted(
+            n for n in set(self.blocks.get(key, ()))
+            if n in self.headers and self.headers[n].kind == TEXTURE_ARRAY
+        )
+        roofs = [n for n in arrays if "roof" in n.rsplit("/", 1)[-1].lower()]
+        facades = [n for n in arrays if n not in roofs]
+        if not facades:
+            return None
+        return facades[0], (roofs[0] if roofs else None)
 
     def colour_map(self, mesh: str, material: str, key: bytes, skip: re.Pattern | None = None) -> str | None:
         """The colour map a section keyed `key` is drawn with; `skip` leaves out the names it matches."""

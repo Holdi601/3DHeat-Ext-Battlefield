@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.13.2 (unreleased)
+
+- Battlefield 6: the backdrop buildings drawn through a palette are no longer flat-coloured boxes. Their blocks name
+  the palette and two texture arrays, facades and roofs; each wall's vertices pick a palette column (and through it
+  a facade slice), each facade texel's alpha one of six surfaces (plaster, trim, glass, frames ...), whose colour is
+  the column's swatch in that surface's row, shaded by the texel's detail channel. One image is baked per column
+  used and one per roof slice, drawn through the meshes' own tiling coordinates. Roofs are drawn in their array's
+  grey; the swatch they name (a black-to-white ramp, picked per roof) only varies their brightness, so no roof is
+  black any more. 2D array textures are read (`decode_texture_array`; the header's slice count).
+- Battlefield 6: a block's tint on a grey map is carried in the vertices (`COLOR_0`, the material flagged
+  `extras.tintByVertexColor`) instead of baked into a copy of the map for every tint: one image per map. Tints
+  brighter than the map (up to 2) use one brightened copy per map, by the largest such tint in the level, with the
+  rest of each tint in the vertices. Parts are named `... (tinted)` and `... (tinted bright)`.
+- Battlefield 6 levels extracted before are outdated (`BF6_LEVELS_OUTPUT_VERSION`).
+
 ## 0.13.1 (unreleased)
 
 - Bad Company 2: the ground is drawn through a texture (with `--textures`, which the standalone program now passes):
