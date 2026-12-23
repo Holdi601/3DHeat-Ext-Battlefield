@@ -387,11 +387,11 @@ def _levels(args) -> int:
     return 0
 
 
-def _level(args) -> int:
+def _level(args, max_bytes: int | None = None, attempt: int = 0) -> int:
     from heat3d_gamefiles import levelshome
 
     from .frostbite import UnsupportedFrostbite
-    from .frostbitelevel import build_level, write_level
+    from .frostbitelevel import GLB_TARGET, TooLarge, build_level, write_level
 
     install = _frostbite_install(args.install)
     if install is None:
@@ -417,6 +417,7 @@ def _level(args) -> int:
             ground_texture=args.ground_texture,
             navmesh=args.navmesh,
             by_mesh=args.by_mesh,
+            max_bytes=max_bytes,
         )
     except UnsupportedFrostbite as exc:
         print(exc, file=sys.stderr)
@@ -442,6 +443,13 @@ def _level(args) -> int:
         f"{model.triangles():,} triangles, budget {model.budget:,}; "
         f"{model.coarser:,} meshes drawn at a coarser level to fit"
     )
+    if model.byte_fit:
+        before, after, coarser = model.byte_fit
+        print(
+            f"The file would have been about {before / 2**30:.1f} GiB of geometry, over what a .glb can hold "
+            f"(4 GiB): {coarser:,} meshes drawn at a coarser level still, to about {after / 2**30:.1f} GiB; "
+            f"triangle budget now {model.budget:,}."
+        )
     if model.dropped:
         print(
             f"{model.dropped:,} copies left out to fit the budget, the smallest first "
@@ -490,6 +498,16 @@ def _level(args) -> int:
         print(f"{model.overlaid:,} sections drawn with their object's overlay through its second texture coordinates.")
     try:
         write_level(model, out, clamped=args.clamped_uvs)
+    except TooLarge as exc:
+        if attempt >= 2:
+            print(exc, file=sys.stderr)
+            return 1
+        # The estimate before reading the geometry fell short: again, with the
+        # bytes it came to taken off.
+        target = int((max_bytes or GLB_TARGET) * GLB_TARGET / exc.size * 0.95)
+        print(f"{exc}; extracting again to about {target / 2**30:.1f} GiB")
+        del model
+        return _level(args, target, attempt + 1)
     except (UnsupportedFrostbite, ValueError) as exc:
         print(exc, file=sys.stderr)
         return 1

@@ -727,6 +727,9 @@ class LevelModel:
     brightened: int = 0
     #: Triangles of palette buildings drawn through their facade and roof arrays (`palette_building`).
     facades: int = 0
+    #: Estimated bytes of the placed meshes before and after `fit_bytes`, and
+    #: the meshes it made coarser; None when the levels for the budget fit.
+    byte_fit: tuple[int, int, int] | None = None
     #: 2D array textures read (`_array`): name -> slices, None when unreadable.
     arrays: dict[str, list[np.ndarray] | None] = field(default_factory=dict)
 
@@ -1064,9 +1067,12 @@ def build_level(
     navmesh: bool = False,
     by_mesh: bool = False,
     report=print,
+    max_bytes: int | None = None,
 ) -> LevelModel:
     """
-    Read a level and place its meshes, at levels of detail that fit `budget`.
+    Read a level and place its meshes, at levels of detail that fit `budget`,
+    and that keep the file within `max_bytes` (default `GLB_TARGET`; see
+    `fit_bytes`).
 
     `textures` is the largest texture side to write, in pixels; 0 writes flat
     colours. The terrain heightfield is drawn no finer than `ground_spacing`
@@ -1141,6 +1147,7 @@ def build_level(
     }
     model.budget = budget if budget else max(DEFAULT_BUDGET, auto_budget(costs, pinned=terrain))
     chosen = choose_levels(costs, model.budget, pinned=terrain)
+    chosen = fit_bytes(sets, costs, chosen, terrain, model, GLB_TARGET if max_bytes is None else max_bytes)
     model.coarser = sum(1 for m, level_ in chosen.items() if level_ > 0)
     keep = _fit(sets, placements, chosen, terrain, model)
 
@@ -1747,6 +1754,62 @@ def _backdrop_colour(level, links, backdrop_uv, ground, square):
     return None
 
 
+#: A binary glTF cannot be larger than 4 GiB (its lengths are u32). A level is
+#: fitted to `GLB_TARGET`, of which `GLB_RESERVE` is kept for what is not a
+#: placed mesh's geometry: the images, the heightfield and the navigation mesh.
+GLB_LIMIT = 2**32 - 1
+GLB_TARGET = 7 * 2**29  # 3.5 GiB
+GLB_RESERVE = 2**29
+#: Kept free under the limit for what the estimate leaves out (the JSON).
+GLB_MARGIN = 2**26
+#: What a written vertex costs at most (position 12, normal 4, float UVs 8, a
+#: tint's colour 4) and a triangle (three u32 indices).
+VERTEX_BYTES = 28
+TRIANGLE_BYTES = 12
+
+
+def _lod_vertices(lod) -> int:
+    """The vertices of a level of detail's drawn sections."""
+    return sum(s.vertex_count for k, s in enumerate(lod.sections) if k in lod.drawn and s.triangles)
+
+
+def fit_bytes(sets, costs, chosen, terrain, model, max_bytes: int) -> dict:
+    """
+    Levels of detail that keep the placed meshes' geometry within `max_bytes`
+    less `GLB_RESERVE`: where the levels `chosen` for the triangle budget
+    would write more (100 million triangles in one level, over 4 GiB), the
+    meshes costing most bytes step to coarser levels, as for the budget; if
+    even the coarsest are too many, the triangle budget is lowered by as much,
+    and `_fit` leaves out the smallest copies. Recorded in
+    `model.byte_fit` (estimated bytes before, after, meshes made coarser).
+    """
+    from heat3d_gamefiles.detail import choose_levels
+
+    target = max(1, max_bytes - GLB_RESERVE)
+    sizes = {
+        mesh: (copies, [VERTEX_BYTES * _lod_vertices(lod) + TRIANGLE_BYTES * lod.triangles for lod in sets[mesh][1]])
+        for mesh, (copies, _triangles) in costs.items()
+    }
+
+    def total(levels, table):
+        return sum(copies * per[levels[mesh]] for mesh, (copies, per) in table.items())
+
+    before = total(chosen, sizes)
+    if before <= target:
+        return chosen
+    fitted = choose_levels(sizes, target, pinned=terrain, start=chosen)
+    after = total(fitted, sizes)
+    coarser = sum(1 for mesh in fitted if fitted[mesh] > chosen[mesh])
+    triangles = total(fitted, costs)
+    if after > target:
+        # Coarsest everywhere and still too large: fewer copies.
+        triangles = int(triangles * target / after)
+        after = target
+    model.budget = min(model.budget, triangles)
+    model.byte_fit = (before, after, coarser)
+    return fitted
+
+
 def _fit(sets, placements, chosen, terrain, model) -> dict[str, np.ndarray]:
     """
     Which copies to keep: all of them, unless even the coarsest levels exceed
@@ -2033,6 +2096,35 @@ def _split(xyz: np.ndarray, tex: np.ndarray, axis: int, cut: np.ndarray):
     return out_p, out_t
 
 
+class TooLarge(UnsupportedFrostbite):
+    """A level that would be more than a .glb can hold: `size`, its estimated bytes."""
+
+    def __init__(self, size: int):
+        super().__init__(f"the level would be {size / 2**30:.1f} GiB, over the 4 GiB a .glb can hold")
+        self.size = size
+
+
+def glb_estimate(positions: list[np.ndarray], parts: list, tinted: dict) -> int:
+    """
+    An upper estimate of the .glb `write_level` is about to write: each
+    part's vertices (written once a part) and indices, its colours where
+    tinted, and its image, once, as a fifth of its raw size (JPEG; the
+    level checked came to a tenth).
+    """
+    count = sum(len(p) for p in positions)
+    size = 4096
+    images: dict[int, int] = {}
+    for part in parts:
+        faces = part.faces
+        used = len(np.unique(faces)) if len(faces) < 4_000_000 else min(count, faces.size)
+        size += used * (VERTEX_BYTES - 4) + faces.size * (2 if used <= 65535 else 4) + 64
+        if part.name in tinted:
+            size += used * 4
+        if part.texture is not None:
+            images[id(part.texture)] = part.texture.nbytes // 5
+    return size + sum(images.values())
+
+
 #: The viewer multiplies a texture's stored, sRGB-coded texel by `COLOR_0`
 #: as it is; a tint in linear light is written raised to this power, so the
 #: product is the texel tinted in linear light.
@@ -2170,6 +2262,9 @@ def write_level(model: LevelModel, out: str | Path, clamped: bool = False) -> Pa
         base += len(block)
     if not parts:
         raise UnsupportedFrostbite("nothing was placed: no static model group was recognised")
+    size = glb_estimate(positions, parts, tinted)
+    if size > GLB_LIMIT - GLB_MARGIN:
+        raise TooLarge(size)
     path = write_glb(
         out,
         np.concatenate(positions),

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.13.3 (unreleased)
+
+- Battlefield 6: a level whose detail budget would make a .glb over 4 GiB (the format's limit; one level came to
+  100 million triangles) is fitted to about 3.5 GiB: before its geometry is read, its placed meshes' bytes are
+  estimated from their levels of detail, and the meshes costing most step to coarser levels (if even the coarsest
+  do not fit, the smallest copies are left out), and the log says by how much. The file is checked again before
+  writing; a level still too large is extracted once more with less detail rather than failing.
+  It used to fail with "'I' format requires 0 <= number <= 4294967295".
+
 ## 0.13.2 (unreleased)
 
 - Battlefield 6: the backdrop buildings drawn through a palette are no longer flat-coloured boxes. Their blocks name
