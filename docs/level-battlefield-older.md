@@ -105,6 +105,18 @@ found through `cas.cat`. Partitions, meshes and terrain are read as
 Battlefield 1's; a chunk list stores the first three fields of each GUID
 big-endian, and a texture's header is four bytes longer.
 
+**Battlefield V's houses** are drawn by shader graphs that keep their own
+textures: each graph draws one pair of 2D texture arrays the level holds,
+`ta_<region>_house<part>_01_cs` (colour) and `_n`, the part its preset is
+named for (exterior, interior, roof, LOD), as the graphs' records in the
+level's shader database show. The material gives vector arrays: per entry
+a slice (`_ExteriorSlice`, and `_ExteriorTilebreakerSlice` where the overlay
+texture's alpha is above 0.7) and two tints (`_ExteriorTint1`, `_2`); each
+triangle's entry is its first vertex's index byte (usage `0x33`). With
+`--textures` each entry is drawn as its slice times twice its tints, mixed
+by the normal array's blue channel, in linear light (`legacyhouse.py`), one
+part per slice and tint pair (`<kind> t_<array> slice <n> tints ...`).
+
 **Battlefield 3** is read as Battlefield 4 is, with these differences:
 
 - Its tables carry a key in their header and are XOR-decoded with it.
@@ -136,6 +148,10 @@ big-endian, and a texture's header is four bytes longer.
 - Two Battlefield 1 levels have no terrain resource; they are written without
   ground.
 - Battlefield V's campaign, co-op, weekly and faction-swap levels.
+- Battlefield V's houses: the overlay texture's light and dark over the
+  slice, and a roof's wet and ash mask (its tint mix is taken as one half);
+  a house's far LOD slices of 100 and more, which its shader remaps by
+  constants of its own, stay in their kind's flat colour.
 - Battlefield 3: surfaces whose shader keeps its textures in the level's
   compiled shader database stay in their kind's flat colour (a third to a
   half of a level's sections are textured). Levels with no colour map are

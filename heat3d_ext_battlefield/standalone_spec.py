@@ -393,8 +393,11 @@ MODELS_OUTPUT_FORMAT = 3
 #: textured.
 LEVELS_OUTPUT_VERSION = "0.13.0"
 #: The version whose Battlefield 6 levels are current. 0.13.2: palette buildings drawn through their facade and roof
-#: arrays, block tints carried in the vertices (one image per map) rather than baked into copies.
-BF6_LEVELS_OUTPUT_VERSION = "0.13.2"
+#: arrays, block tints carried in the vertices (one image per map) rather than baked into copies. 0.13.4: palette
+#: buildings coloured by their shader's rule, every layout of facade and roof arrays.
+BF6_LEVELS_OUTPUT_VERSION = "0.13.4"
+#: The version whose Battlefield V levels are current. 0.13.4: house shells drawn from their texture arrays.
+BFV_LEVELS_OUTPUT_VERSION = "0.13.4"
 
 
 def _game(key: str, maps, output_version: str, content: bool = True) -> GameSpec:
@@ -426,10 +429,11 @@ SPEC = Spec(
     # Battlefield 4's terrain drawn through a texture. The vehicle packs are rewritten by `models`, whose units record
     # the tool's version (0.10.0 changed the vehicles only: camouflage, normal and roughness maps, variants).
     # Battlefield 6 alone: 0.13.2, its palette buildings drawn through their facade and roof arrays and its block
-    # tints carried in the vertices. The Refractor games: 0.11.0, their first; Bad Company 2: 0.13.1, its ground drawn through a texture. Their
+    # tints carried in the vertices; 0.13.4, those buildings coloured by their shader's rule. Battlefield V alone:
+    # 0.13.4, its house shells drawn from their texture arrays. The Refractor games: 0.11.0, their first; Bad Company 2: 0.13.1, its ground drawn through a texture. Their
     # levels only (no catalogue or vehicle models).
     games=[_game("bf6", _maps_modern, BF6_LEVELS_OUTPUT_VERSION),
-           _game("bfv", _maps_legacy, LEVELS_OUTPUT_VERSION, content=False),
+           _game("bfv", _maps_legacy, BFV_LEVELS_OUTPUT_VERSION, content=False),
            _game("bf4", _maps_legacy, LEVELS_OUTPUT_VERSION), _game("bf1", _maps_legacy, LEVELS_OUTPUT_VERSION),
            *(_refractor_game(k) for k in REFRACTOR), _bc2_game()],
     checks=_checks,

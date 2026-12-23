@@ -41,7 +41,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .frostbite import UnsupportedFrostbite
-from .frostbitematerial import TextureInfo, decode_texture
+from .frostbitematerial import TEXTURE_ARRAY, TextureInfo, decode_texture, decode_texture_array
 
 #: The texture res type in both games' bundles.
 TEXTURE_RES = {"bf4": 0x5C4954A6, "bf1": 0x6BDE20BA, "bfv": 0x6BDE20BA}
@@ -85,8 +85,10 @@ def read_header(res: bytes, generation: str, name: str = "texture") -> TextureIn
     width, height = struct.unpack_from("<HH", res, 16 if generation == "bf3" else 18 + shift)
     mips = res[26 + shift]
     sizes = struct.unpack_from("<15I", res, 44 + shift)[: max(1, min(mips, 15))]
+    # A 2D array (type 3, Battlefield V's house arrays): its slice count after width, height and depth.
+    slices = struct.unpack_from("<H", res, 24 + shift)[0] if kind == TEXTURE_ARRAY and generation != "bf3" else 1
     return TextureInfo(name, kind, FORMATS[generation].get(fmt, 0), width, height, mips,
-                       res[28 + shift : 44 + shift], sizes)
+                       res[28 + shift : 44 + shift], sizes, slices=max(1, slices))
 
 
 @dataclass
@@ -102,6 +104,9 @@ class Material:
     shader: str = ""
     #: Boolean shader parameters (lower-case name -> value): `usepaintmask`, `useuv2forcamo`, ...
     bools: dict = field(default_factory=dict)
+    #: Vector array parameters (lower-case name -> (N, 4) values): Battlefield V's house graphs
+    #: (`_exteriorslice`, `_exteriortint1`, ...; see `legacyhouse`).
+    arrays: dict = field(default_factory=dict)
 
 
 def _params(values) -> list[tuple[str, object]]:
@@ -120,6 +125,19 @@ def _vectors(values) -> dict[str, np.ndarray]:
                 out[str(t["ParameterName"]).lower()] = np.asarray(t["Value"], np.float64).reshape(-1)
             except (TypeError, ValueError):
                 continue
+    return out
+
+
+def _arrays(values) -> dict[str, np.ndarray]:
+    out = {}
+    for t in values or []:
+        if isinstance(t, dict) and "ParameterName" in t and t.get("Values") is not None:
+            try:
+                v = np.asarray(t["Values"], np.float64)
+            except (TypeError, ValueError):
+                continue
+            if v.ndim == 2 and v.shape[1] >= 1 and len(v):
+                out[str(t["ParameterName"]).lower()] = v
     return out
 
 
@@ -232,6 +250,7 @@ class LegacyMaterials:
             params = [(p, self._name(v)) for p, v in _params(sh.get("TextureParameters"))]
             vectors = _vectors(sh.get("VectorParameters"))
             bools = _bools(sh.get("BoolParameters"))
+            arrays = _arrays(sh.get("VectorArrayParameters"))
             if k < len(default) and default[k]:
                 params = default[k] + params
             if shader_name:
@@ -256,8 +275,24 @@ class LegacyMaterials:
             if own and k < len(own) and own[k]:
                 colour = colour_param(own[k]) or colour
             out.append(Material(name=f"{k}", texture=colour, textures=textures, vectors=vectors,
-                                shader=shader_name, bools=bools))
+                                shader=shader_name, bools=bools, arrays=arrays))
         return out
+
+
+def texture_array(install, res_table: dict, chunks: dict, generation: str, name: str,
+                  largest: int) -> list[np.ndarray]:
+    """Every slice of a 2D array texture asset (type 3), each its largest mip no wider or taller than `largest`, as
+    8-bit RGBA."""
+    entry = res_table.get(name.lower())
+    if entry is None:
+        raise UnsupportedFrostbite(f"{name}: no texture res in these bundles")
+    info = read_header(install.payload(entry), generation, name)
+    if info.kind != TEXTURE_ARRAY or not info.format:
+        raise UnsupportedFrostbite(f"{name}: not a 2D array texture of a format this reads")
+    ce = chunks.get(info.chunk) or install.any_chunk(info.chunk)
+    if ce is None:
+        raise UnsupportedFrostbite(f"{name}: its chunk is in no table the install has")
+    return decode_texture_array(info, install.payload(ce), largest)
 
 
 def texture_image(install, res_table: dict, chunks: dict, generation: str, name: str, largest: int,

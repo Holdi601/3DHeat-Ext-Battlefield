@@ -45,7 +45,7 @@ the viewer knows the map; the file's `asset.extras` say the same.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -706,7 +706,14 @@ def build_legacy_level(install: str | Path | LegacyInstall, level: str, budget: 
         # Sections by the colour map they are drawn with (None: flat, in the part's colour).
         groups: dict = {}
         for s in sections:
-            texture, uv = looks.section(n, info.mesh.lods[index].sections[s.index], s) if looks else (None, None)
+            section = info.mesh.lods[index].sections[s.index]
+            # A house shell's graph draws each triangle from an array slice of its own (`legacyhouse`).
+            split = looks.house(n, section, s) if looks else None
+            for texture, faces in split or ():
+                groups.setdefault(texture, []).append((replace(s, faces=faces), s.uvs))
+            if split:
+                continue
+            texture, uv = looks.section(n, section, s) if looks else (None, None)
             groups.setdefault(texture, []).append((s, uv))
         flip = np.linalg.det(rows[:, :3, :3]) < 0
         for texture, members in groups.items():
@@ -844,22 +851,29 @@ class LevelLooks:
         self._materials: dict[str, list] = {}
         self._folders: dict[str, list[str]] | None = None
         self.images: dict[str, np.ndarray | None] = {}
+        #: Texture arrays (name -> slices, None: unread) and maps read for their alpha, not drawn.
+        self._arrays: dict[str, list | None] = {}
+        self._read: dict[str, np.ndarray | None] = {}
+        self._pairs: dict = {}
         self.textured = self.flat = 0
 
-    def _image(self, texture: str, shader: str, largest: int = 0):
+    def _image(self, texture: str, shader: str, largest: int = 0, alpha: bool = False):
+        """A colour map as drawn (RGB, or RGBA where its alpha cuts out); with `alpha` the map with its alpha, for
+        reading (kept apart from the drawn ones)."""
         from .legacytexture import cutout, texture_image
 
-        if texture not in self.images:
+        store = self._read if alpha else self.images
+        if texture not in store:
             try:
                 rgba = texture_image(self.world.install, self.res, self.world.level.chunks, self.gen, texture,
                                      max(largest, self.largest), alpha=True)
-                self.images[texture] = rgba if cutout(texture, shader, rgba) else np.ascontiguousarray(rgba[..., :3])
+                keep = alpha or cutout(texture, shader, rgba)
+                store[texture] = rgba if keep else np.ascontiguousarray(rgba[..., :3])
             except (UnsupportedFrostbite, ValueError, KeyError, OSError):
-                self.images[texture] = None
-        return self.images[texture]
+                store[texture] = None
+        return store[texture]
 
-    def section(self, mesh: str, section, geometry) -> tuple[str | None, np.ndarray | None]:
-        """(colour map, texture coordinates) of one drawn section, or (None, None)."""
+    def _material(self, mesh: str, section):
         if mesh not in self._materials:
             try:
                 self._materials[mesh] = self.mats.materials(mesh)
@@ -867,7 +881,68 @@ class LevelLooks:
                 self._materials[mesh] = []
         mats = self._materials[mesh]
         k = section.material_index
-        mat = mats[k] if 0 <= k < len(mats) else None
+        return mats[k] if 0 <= k < len(mats) else None
+
+    def _array(self, name: str) -> list | None:
+        from .legacytexture import texture_array
+
+        if name not in self._arrays:
+            try:
+                self._arrays[name] = texture_array(self.world.install, self.res, self.world.level.chunks, self.gen,
+                                                   name, self.largest)
+            except (UnsupportedFrostbite, ValueError, KeyError, OSError):
+                self._arrays[name] = None
+        return self._arrays[name]
+
+    def house(self, mesh: str, section, geometry) -> list[tuple[str | None, np.ndarray]] | None:
+        """
+        A house shell's section (`legacyhouse`): [(colour map, triangles)] by the vector-array entry each triangle
+        is drawn with, the colour map an array slice in the entry's tints (in `images`; None: flat). None for a
+        section that is not drawn by a house graph the level holds the arrays of.
+        """
+        from .legacyhouse import (ROOF_MIX, entry_faces, entry_slice, house_arrays, house_colour, house_part,
+                                  uses_tilebreaker)
+
+        mat = self._material(mesh, section)
+        if mat is None or geometry.uvs is None or "_exteriorslice" not in mat.arrays:
+            return None
+        part = house_part(mat.shader)
+        if (part, mat.shader) not in self._pairs:
+            self._pairs[(part, mat.shader)] = house_arrays(self.res, part, mat.shader) if part else None
+        pair = self._pairs[(part, mat.shader)]
+        colour = self._array(pair[0]) if pair else None
+        if not colour:
+            return None
+        normal = self._array(pair[1]) if pair[1] else None
+        slices = mat.arrays["_exteriorslice"]
+        breaker = mat.arrays.get("_exteriortilebreakerslice")
+        if breaker is not None and part in ("exterior", "lod"):
+            overlay = mat.textures.get("_overlaytexture")
+            if overlay and uses_tilebreaker(self._image(overlay, "", 0, alpha=True)):
+                slices = breaker
+        grey = np.full((1, 3), 0.5)
+        tint1 = mat.arrays.get("_exteriortint1", grey)
+        tint2 = mat.arrays.get("_exteriortint2", grey)
+        out = []
+        for k, faces in entry_faces(geometry.faces, geometry.bands).items():
+            row = min(k, len(slices) - 1)
+            index = entry_slice(part, slices[row][0], len(colour))
+            if index is None:
+                self.flat += 1
+                out.append((None, faces))
+                continue
+            t1, t2 = tint1[min(k, len(tint1) - 1)][:3], tint2[min(k, len(tint2) - 1)][:3]
+            name = (f"{pair[0]} slice {index} tints " + " ".join(f"{v:.3f}" for v in (*t1, *t2)))
+            if name not in self.images:
+                n = normal[min(index, len(normal) - 1)] if normal else None
+                self.images[name] = house_colour(colour[index], n, t1, t2, ROOF_MIX if part == "roof" else None)
+            self.textured += 1
+            out.append((name, faces))
+        return out
+
+    def section(self, mesh: str, section, geometry) -> tuple[str | None, np.ndarray | None]:
+        """(colour map, texture coordinates) of one drawn section, or (None, None)."""
+        mat = self._material(mesh, section)
         uvs = geometry.uvs
         if mat is not None and self.gen == "bf4" and "camo" in mat.textures and geometry.uvs2 is not None:
             uvs = geometry.uvs2

@@ -725,8 +725,12 @@ class LevelModel:
     #: maps brightened for tints above 1 (see the module's notes).
     tinted: int = 0
     brightened: int = 0
-    #: Triangles of palette buildings drawn through their facade and roof arrays (`palette_building`).
+    #: Triangles of palette buildings drawn through their facade and roof arrays (`_facade_drawings`, or
+    #: `palette_building` for a block without the shader's parameters).
     facades: int = 0
+    #: A palette building's baked image -> the means (linear RGB) its vertex
+    #: tints are worked out from (`_facade_drawings`): weathered and clean.
+    facade_means: dict[str, tuple[np.ndarray, np.ndarray]] = field(default_factory=dict)
     #: Estimated bytes of the placed meshes before and after `fit_bytes`, and
     #: the meshes it made coarser; None when the levels for the budget fit.
     byte_fit: tuple[int, int, int] | None = None
@@ -1036,6 +1040,73 @@ def _palette_drawings(level, links, model, key: bytes, section, textures: int) -
     return out
 
 
+#: Vertex tints this close to 1 are left out: the part is drawn untinted.
+NEUTRAL_TINT = 0.004
+
+
+def _facade_drawings(level, links, model, key: bytes, section, textures: int) -> list:
+    """
+    A palette building's section coloured as the game's shader colours it
+    (`frostbitefacade`): a drawing - (texture, coordinates, triangles, vertex
+    tints) - for each facade slice and palette lookup its walls use and each
+    roof slice and swatch; the image of each baked once a level. Empty where
+    the section's block lacks the shader's parameters or a texture cannot be
+    read.
+    """
+    from .frostbitefacade import facade_groups, roof_colour, roof_tints, sample, wall_colour, wall_tints
+
+    block = links.facades.get(key)
+    if block is None or section.uvs is None or section.palette is None:
+        return []
+    palette = block.palette
+    if palette not in model.images:
+        try:
+            model.images[palette] = _colour_map(level, links, palette, textures)
+        except UnsupportedFrostbite:
+            model.images[palette] = None
+    colours = model.images[palette]
+    slices = _array(level, links, model, block.facade, textures)
+    roofs = _array(level, links, model, block.roof, textures) if block.roof is not None else None
+    if colours is None or not slices:
+        return []
+    linear = _linear(colours[..., :3])
+    uvs = section.uvs * np.asarray(block.tiling, np.float32)
+    z = section.palette[:, 2].astype(np.float32) / 255.0
+    out = []
+    groups = facade_groups(block, section.palette, section.bands, section.faces, len(slices), len(roofs or ()))
+    for what, chosen in groups:
+        if what[0] == "wall":
+            _, index, lookup, band, fourth = what
+            name = f"{block.facade} slice {index} at {lookup:.4f} band {band:.2f} dirt {block.wall_dirt:.2f}"
+            name += f" fourth {fourth:.3f}" if fourth >= 0 else ""
+            if name not in model.images:
+                clean, dirty = wall_colour(slices[index], linear, lookup, band, block.wall_dirt,
+                                           None if fourth < 0 else fourth)
+                model.images[name] = _srgb(clean)
+                model.facade_means[name] = (dirty.reshape(-1, 3).mean(0), clean.reshape(-1, 3).mean(0))
+            dirty, clean = model.facade_means[name]
+            tints = wall_tints(block, z, dirty / np.maximum(clean, 1e-6))
+        elif roofs:
+            _, index, u, band = what
+            swatch = sample(linear, np.array([u]), np.array([band + 0.03]))[0]
+            name = (f"{block.roof} slice {index} swatch {swatch[0]:.3f} {swatch[1]:.3f} {swatch[2]:.3f}"
+                    f" dirt {block.roof_dirt:.2f}")
+            if name not in model.images:
+                worn, plain = roof_colour(roofs[index], swatch, block.roof_dirt)
+                model.images[name] = _srgb(worn)
+                model.facade_means[name] = (worn.reshape(-1, 3).mean(0), plain.reshape(-1, 3).mean(0))
+            worn, plain = model.facade_means[name]
+            tints = roof_tints(z, worn, plain)
+        else:
+            out.append((palette, _palette_uvs(section.palette), chosen, None))
+            continue
+        used = np.unique(section.faces[chosen])
+        if np.abs(tints[used] - 1.0).max(initial=0.0) <= NEUTRAL_TINT:
+            tints = None
+        out.append((name, uvs, chosen, tints))
+    return out
+
+
 def _array(level, links, model, name: str, largest: int) -> list[np.ndarray] | None:
     """A 2D array texture's slices (`decode_texture_array`), read once a level; None where unreadable."""
     from .frostbitematerial import decode_texture_array
@@ -1224,7 +1295,8 @@ def build_level(
                 # (texture, its coordinates, which triangles - None for all -, vertex tints or a tint, or None)
                 drawings = [(texture, uvs_of, None, tint)]
                 if texture is None and textures and links is not None and section.palette is not None:
-                    painted = _palette_drawings(level, links, model, key, section, textures)
+                    painted = _facade_drawings(level, links, model, key, section, textures)
+                    painted = painted or _palette_drawings(level, links, model, key, section, textures)
                     if painted:
                         drawings = painted
                         texture = painted[0][0]

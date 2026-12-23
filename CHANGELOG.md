@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.13.4 (unreleased)
+
+- Battlefield 6: palette buildings are coloured as the game's shader colours them, in every layout of facade and
+  roof arrays, not only the five-slice facades of 0.13.2. The pixel shader all these blocks share was read: a
+  wall's first vertex byte picks a palette column and through it the facade slice (a one-slice array, an atlas of
+  windows and wall strips, is its slice 0); a facade texel's alpha picks one of two surfaces, each coloured from
+  the palette at the column plus the block's shift, in a band chosen by the vertex's index byte (usage 0x33) and
+  shaded by the texel; the third byte weathers walls and roofs and darkens a wall's top, carried in the vertex tint.
+  The block's sixteen parameters are read by their name hashes (`frostbitefacade`). Rural houses, suburbs and
+  town blocks whose arrays the earlier rule refused were flat palette colours; their building surface drawn flat
+  through the palette went from up to 30% of a level's to none. Blocks without these parameters keep the 0.13.2
+  rule.
+- Battlefield V: house shells are drawn from their texture arrays (`legacyhouse`). Each house shader graph draws
+  the level's `ta_<region>_house<part>_01_cs` and `_n` arrays of the part its preset is named for (exterior,
+  interior, roof, LOD), as the graphs' records in the level's shader database show; the material's vector arrays
+  (`_ExteriorSlice`, `_ExteriorTilebreakerSlice`, `_ExteriorTint1`, `_ExteriorTint2`, now read) give each entry's
+  slice and tints, and each triangle's entry is its first vertex's index byte. A slice is drawn as twice its colour
+  times its tints mixed by the normal array's blue channel, as the pixel shaders do. 2D array textures of
+  Battlefield V are read (`texture_array`; the header's slice count). LOD slices of 100 and more stay flat.
+- Battlefield 6 and Battlefield V levels extracted before are outdated (`BF6_LEVELS_OUTPUT_VERSION`,
+  `BFV_LEVELS_OUTPUT_VERSION`).
+
 ## 0.13.3 (unreleased)
 
 - Battlefield 6: a level whose detail budget would make a .glb over 4 GiB (the format's limit; one level came to

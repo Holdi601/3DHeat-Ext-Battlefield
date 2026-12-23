@@ -561,26 +561,46 @@ slice is not colour: red and green are a normal, blue a detail shade, and the
 alpha one of six surfaces in steps of a fifth (plaster, trim, glass, window
 recesses, balconies, frames). The block's parameters match: a float 5.0, an
 int 4 (facades) and an int 2 (roofs). The four bytes are the same on every
-corner of a triangle but the third:
+corner of a triangle but the third (the fourth byte is 0 or 8 here, 255 in
+other levels, and is not read):
 
 | Face | Fourth byte | First | Second | Third |
 |---|---|---|---|---|
 | wall | 0 | palette column out of 256; its quarter is the facade slice | 0 | 0 at the bottom, 255 at the top |
 | roof | 8 | swatch x; its half is the roof slice | swatch y (the lower half) | a gradient across the roof |
 
-The palette's upper half is six bands of rows, laid out round a tenth of its
-height a surface (0, 0.1, ... 0.5): a surface's colour is the column's swatch
-in its row. `level` bakes one image per column a level's walls use (the
-column's facade slice, each texel the swatch of its surface times its detail
-over the slice's median, in linear light) and one per roof slice (its detail
-as grey), and draws them through the meshes' own coordinates, which tile a
-floor of windows a step. The palette's lower half is a ramp from black to
-white in sixteen even linear steps, which roofs pick at random: taken as a
-colour, one roof in sixteen was black, so it only varies a roof's brightness
-(0.7 to 1, in the vertices; see Tints). That and the band rule are read off
-the data, not the game's shaders, which are not read; the third byte is not
-used. Drawn through the palette alone, every face was one flat colour: 57% of
-one level's building surface was plain boxes.
+`level` colours these walls and roofs as the game's shader does
+(`frostbitefacade.py`). Every palette-array block in the levels checked (seven,
+among them a desert city, a rural town and a suburb) carries the same sixteen
+parameters, each keyed by an eight-byte hash of its name; the game's binding
+set for them leads, through the one permutation naming it, to one vertex and
+one pixel shader, read from their DXIL:
+
+- a triangle is a roof where the second byte is above 0.01 (out of 1); on a
+  wall the first byte picks one of sixteen palette columns, whose centre picks
+  the facade slice (`floor(centre x slices)`, clamped: a one-slice array is an
+  atlas of windows and wall strips, always slice 0);
+- a facade texel's alpha says which of two surfaces it is (5 to 120 and 120
+  to 220, out of 255) or neither (glass and frames: the shade alone); each
+  surface looks its colour up in the palette at the column plus the block's
+  shift plus a stretch of the alpha, in a row moved down a quarter of the
+  palette per step of the vertex's band (usage `0x33`, an index into eight
+  ints of the block), and is shaded by twice the texel's blue;
+- the third byte runs up a wall and across a roof: it weathers the colour
+  (darker and less saturated by the block's dirt values) and darkens a wall's
+  top by the block's gradient. The weathering's noise is a shared texture
+  outside the level, drawn by its mean;
+- a roof's slice is its second byte times the roof slices; its colour the
+  palette swatch the first byte names, times the slice's shade, worn towards
+  a warmer, darker colour by the slice's alpha.
+
+One image is baked per facade slice and palette lookup and per roof slice
+and swatch, drawn through the meshes' own coordinates times the block's
+tiling; the third byte's gradient and weathering are carried in the vertex
+tint. Blocks without these parameters are drawn by the earlier rule: a
+column's swatch per surface, read off the data. Drawn through the palette
+alone, every face was one flat colour: 57% of one level's building surface
+was plain boxes.
 
 **Overlays.** Large objects tile a trim sheet through their first texture
 coordinates and lay an overlay over it through the second, which lie within

@@ -106,6 +106,14 @@ _USAGE_TEXCOORD3 = 0x24
 #: two are where in the palette the vertex's colour is, x and y out of 255.
 _USAGE_PALETTE = 0x1E
 _UBYTE4 = 13
+#: Four bytes a vertex, the first an index (0 to 7) into eight ints of the
+#: section's shader block: in Battlefield 6's palette buildings, which band of
+#: the palette a triangle's colours are looked up in (`frostbitefacade`). Its
+#: values on one level's buildings: 0 to 7, the other three bytes 0. In
+#: Battlefield V's house shells, the entry of the material's vector arrays a
+#: triangle is drawn with (`legacyhouse`; 0 to 3 on the houses checked).
+_USAGE_INDEX = 0x33
+_BYTE4 = 12
 
 
 @dataclass
@@ -250,6 +258,8 @@ class SectionGeometry:
     #: The third and fourth sets, (N, 2), if the section has them.
     uvs3: np.ndarray | None = None
     uvs4: np.ndarray | None = None
+    #: The first byte of the element `_USAGE_INDEX`, (N,) uint8, if the section has it.
+    bands: np.ndarray | None = None
 
 
 def _element(buffers: bytes, section: Section, element, formats, name: str) -> np.ndarray:
@@ -324,7 +334,9 @@ def decode_sections(lod: Lod, buffers: bytes, name: str = "mesh", inline: bool =
             found = [e for e in section.elements if e[0] == usage and e[1] in UV_FORMATS]
             extra = _element(buffers, section, found[0], UV_FORMATS, name)[:, :2] if found else None
             more.append(extra if extra is not None and np.isfinite(extra).all() else None)
-        out.append(SectionGeometry(index, section.material, xyz, tri, uvs, palette, *more))
+        found = [e for e in section.elements if e[0] == _USAGE_INDEX and e[1] == _BYTE4]
+        band = _element(buffers, section, found[0], {_BYTE4: ("<u1", 4)}, name)[:, 0].astype(np.uint8) if found else None
+        out.append(SectionGeometry(index, section.material, xyz, tri, uvs, palette, *more, bands=band))
     return out
 
 

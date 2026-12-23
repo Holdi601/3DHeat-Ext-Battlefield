@@ -282,6 +282,8 @@ class MaterialLinks:
     #: hash -> every key whose block has those contents.
     content: dict[bytes, int] = field(default_factory=dict)
     twins: dict[int, list[bytes]] = field(default_factory=dict)
+    #: Section key -> its palette building's parameters (`frostbitefacade.FacadeBlock`), where its block has them.
+    facades: dict = field(default_factory=dict)
 
     def variant(self, key: bytes, variation: int) -> bytes | None:
         """
@@ -425,8 +427,11 @@ def link_materials(level) -> MaterialLinks:
         if entry.name in level.ebx:
             by_guid[partition_guid(level.read(level.ebx[entry.name].location))] = entry.name
 
+    from .frostbitefacade import read_facade_block
+
     seen: dict[tuple[str, int], list[str]] = {}
     tints: dict[tuple[str, int], tuple[float, float, float] | None] = {}
+    facades: dict[tuple[str, int], object] = {}
     for entry in level.res.values():
         if entry.res_type != SHADER_BLOCK_DEPOT:
             continue
@@ -452,7 +457,12 @@ def link_materials(level) -> MaterialLinks:
                 seen[ident] = names
                 links.usage.update(set(names))
                 tints[ident] = block_tint(block)
+                facades[ident] = read_facade_block(block, by_guid) if any(
+                    links.headers.get(n) is not None and links.headers[n].kind == TEXTURE_ARRAY for n in names
+                ) else None
             links.blocks.setdefault(key, seen[ident])
+            if facades[ident] is not None:
+                links.facades.setdefault(key, facades[ident])
             if key not in links.content:
                 links.content[key] = contents
                 links.twins.setdefault(contents, []).append(key)
