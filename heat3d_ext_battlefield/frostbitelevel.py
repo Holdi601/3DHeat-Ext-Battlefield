@@ -2348,4 +2348,7 @@ def write_level(model: LevelModel, out: str | Path, clamped: bool = False) -> Pa
         # Each part's vertices in the order the writer gives them: the ones its
         # triangles use, by index.
         add_vertex_tints(path, {name: tints[np.unique(faces)] for name, (faces, tints) in tinted.items()})
+    from . import lodsteps
+
+    lodsteps.add(path)
     return path

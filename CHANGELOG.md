@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.14.0 (unreleased)
+
+- Detail steps: every level written (all games) has its structures cut into cells of the map, each a placed kind
+  whose finest shape is the level exactly as before and whose coarser shapes (about 1/4, 1/16, 1/64 of the
+  triangles) are drawn with distance (3DHeat-GameFiles 1.7.0 `lod-steps`). 3DHeat's Level detail now has real
+  steps: Full is the level as before, triangle for triangle; Auto draws far cells coarser; Simplified the coarsest.
+  `level --no-lod-steps` keeps one mesh. Levels written before keep working (not outdated);
+  `python -m heat3d_gamefiles lod-steps <level.glb>` gives them steps.
+
 ## 0.13.4 (unreleased)
 
 - Battlefield 6: palette buildings are coloured as the game's shader colours them, in every layout of facade and

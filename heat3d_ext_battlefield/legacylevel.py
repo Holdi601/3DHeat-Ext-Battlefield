@@ -820,7 +820,7 @@ def write_legacy_level(model: LegacyLevelModel, out: str | Path, game: str) -> P
         parts.append(Part(name=f"{name} @{game}/{model.name}", faces=np.concatenate(model.parts[name]), texture=image,
                           alpha_cutoff=0.5 if image is not None and image.shape[2] == 4 else None))
     textured = bool(model.textures)
-    return write_glb(
+    path = write_glb(
         out,
         np.concatenate(model.points),
         parts=parts,
@@ -829,6 +829,10 @@ def write_legacy_level(model: LegacyLevelModel, out: str | Path, game: str) -> P
         repeat=textured,
         extras={"game": game, "level": model.name, "source": "heat3d-battlefield-maps"},
     )
+    from . import lodsteps
+
+    lodsteps.add(path)
+    return path
 
 
 class LevelLooks:

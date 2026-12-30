@@ -622,6 +622,15 @@ def parser() -> argparse.ArgumentParser:
         ),
     )
     p.add_argument(
+        "--no-lod-steps",
+        action="store_true",
+        help=(
+            "keep the level as one mesh: without it, its structures are cut into cells with "
+            "simplified shapes for the distance, so 3DHeat's Level detail has steps (Full stays "
+            "the level as written)"
+        ),
+    )
+    p.add_argument(
         "--clamped-uvs",
         action="store_true",
         help=(
@@ -700,6 +709,10 @@ def main(argv: list[str] | None = None) -> int:
         pass
     from .gearcli import catalog, models
 
+    if args.verb == "level" and getattr(args, "no_lod_steps", False):
+        from . import lodsteps
+
+        lodsteps.ENABLED = False
     verbs = {"levels": _levels, "level": _level, "layouts": _layouts, "catalog": catalog, "models": models}
     return _run(verbs[args.verb], args)
 
