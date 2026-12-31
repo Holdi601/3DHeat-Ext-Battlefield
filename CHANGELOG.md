@@ -2,6 +2,16 @@
 
 ## 0.15.0 (unreleased)
 
+**On Windows, and you use this program on its own (without the 3DHeat app)? Please download this version once by hand.**
+Versions before this one close when they try to update themselves, and stay the old version.
+
+1. Close the program.
+2. Under **Assets** below, click the file that ends in `windows-x64.zip`.
+3. Unpack it into a new folder and start the program from there. Your settings stay; the old folder can go.
+
+You only do this once: from this version on, the program's own update works. Tools you installed in the 3DHeat app are
+updated by the app; there is nothing to do.
+
 - Battlefield 6: a mesh placed often, or one with coarser levels of its own, is written once in each of the game's own
   levels of detail with its copies as placements, instead of melted into the level copy by copy (3DHeat-GameFiles
   1.8.1 `placedkinds`). How far each level is drawn is the game's too, from the lod group the mesh refers to
@@ -15,16 +25,6 @@
 - Battlefield 6 levels extracted before are outdated (`BF6_LEVELS_OUTPUT_VERSION`).
 
 ## 0.14.1 (unreleased)
-
-**On Windows, and you use this program on its own (without the 3DHeat app)? Please download this version once by hand.**
-Versions before this one close when they try to update themselves, and stay the old version.
-
-1. Close the program.
-2. Under **Assets** below, click the file that ends in `windows-x64.zip`.
-3. Unpack it into a new folder and start the program from there. Your settings stay; the old folder can go.
-
-You only do this once: from this version on, the program's own update works. Tools you installed in the 3DHeat app are
-updated by the app; there is nothing to do.
 
 - A very large level no longer runs out of memory while it is built. The test level (a whole city, the one its
   portal levels are cut from) took more than 24 GB and was stopped. Now:
