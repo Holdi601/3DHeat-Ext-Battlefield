@@ -164,8 +164,15 @@ def test_a_map_of_no_grounds_colour_gives_what_it_is_named_for(packed):
 @pytest.mark.parametrize("ground", [(206, 150, 107), (71, 71, 45), (209, 206, 204), (168, 165, 170), (63, 66, 68),
                                     (66, 73, 43), (120, 131, 121), (136, 112, 97)])
 def test_sand_grass_snow_and_rock_keep_their_own_colours(ground):
-    colour, own = legacyground.mean_colour(flat(*ground), ["a/sand_03_d"])
+    colour, own = legacyground.mean_colour(flat(*ground), ["a/ground_03_d"])
     assert own and np.allclose(colour * 255, ground)
+
+
+@pytest.mark.parametrize("packed", [(149, 151, 168), (168, 176, 97)])
+def test_a_sand_map_that_is_blue_or_green_gives_sand(packed):
+    colour, own = legacyground.mean_colour(flat(*packed), ["a/xp2_002_sand_d"])
+    assert not own and colour[0] > colour[1] > colour[2]
+    assert legacyground.mean_colour(flat(157, 151, 143), ["a/t_sand_01_d"])[1]
 
 
 def test_asphalt_is_grey_whatever_its_map_keeps_in_blue():

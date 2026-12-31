@@ -30,6 +30,8 @@ MIX = re.compile(r"__((?:\d+m[a-z]*_)*\d+m[a-z]*)__(2d|3d)(?:__d)?__\d+$")
 COLOUR_MAP = re.compile(r"_(d|cs|c|ca|cu|color)(_xp\d+_\d+|_\d+|_skipmipconsole)*$")
 #: Paved ground: grey, whatever its colour map keeps in blue.
 PAVED = re.compile(r"asphalt|tarmac|concrete")
+#: Sand is never bluer than green or greener than red (149, 151, 168 and 168, 176, 97 are packed).
+SAND = re.compile(r"sand(?!bag)")
 #: The colours of layers that have no colour map, by what their other maps are named for, the first that fits: the
 #: means of these games' own colour maps of such ground.
 NAMED = ((PAVED, (0.46, 0.46, 0.45)),
@@ -94,12 +96,15 @@ def is_packed(colour) -> bool:
 
 def mean_colour(image: np.ndarray, maps=()) -> tuple[np.ndarray, bool]:
     """
-    A colour map's mean (0..1), and whether it is one. A packed map's (`is_packed`, and any asphalt's in a colour: 135,
-    132, 67) gives its lightness in the colour of what `maps` are named for, else grey.
+    A colour map's mean (0..1), and whether it is one. A packed map's (`is_packed`, any asphalt's in a colour: 135, 132,
+    67, and a sand's that is no sand's: `SAND`) gives its lightness in the colour of what `maps` are named for, else grey.
     """
     mean = image.reshape(-1, 3).mean(axis=0) / 255.0
-    paved = any(PAVED.search(t.rsplit("/", 1)[-1].lower()) for t in maps)
-    if not is_packed(mean) and not (paved and mean.max() - mean.min() > 0.25 * mean.max()):
+    short = [t.rsplit("/", 1)[-1].lower() for t in maps]
+    paved, sand = (any(which.search(t) for t in short) for which in (PAVED, SAND))
+    r, g, b = mean
+    if not (is_packed(mean) or paved and mean.max() - mean.min() > 0.25 * mean.max()
+            or sand and (g > 1.01 * r or b > 1.01 * g)):
         return mean, True
     named = named_colour(maps)
     hue = np.array(named) if named is not None else np.ones(3)
