@@ -182,6 +182,8 @@ def test_mud_with_a_snows_relief_over_it_is_a_snowfield():
     assert (legacyground.under_snow(mud, maps[:2]) == mud).all()
     trees = ["a/t_neu_backdropbushesfoxhunt_01_d", "a/t_foresttreesarctic_distance_nrh"]
     assert (legacyground.under_snow(mud, trees) == mud).all()
+    beach = ["a/beach_pebbles_and_sand_wet_01_cs", "a/t_snow_base_02_n"]
+    assert (legacyground.under_snow(mud, beach) == mud).all()
     rocky = ["a/t_arctic_snowrocky_01_cs", "a/t_arctic_snowrocky_01_nrh"]
     assert (legacyground.under_snow(mud, rocky) == mud).all()
 

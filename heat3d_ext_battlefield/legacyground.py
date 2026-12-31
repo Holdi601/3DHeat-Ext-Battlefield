@@ -151,10 +151,11 @@ def steepness(heights, x0: float, z0: float, spacing: float):
 
 
 def under_snow(colour: np.ndarray, maps: list[str]) -> np.ndarray:
-    """A layer's colour with the snow on it (`SNOW_LIES`) where only its other maps are a snow's, not its colour map."""
+    """A layer's colour with the snow on it (`SNOW_LIES`) where its colour map is a mud's and
+    another of its maps a snow's relief (some beaches borrow one)."""
     short = [t.rsplit("/", 1)[-1].lower() for t in maps]
     own = [t for t in short if COLOUR_MAP.search(t)]
-    if any(SNOW[0].search(t) for t in own) or not any(SNOW_RELIEF.search(t) for t in short):
+    if not own or any("mud" not in t for t in own) or not any(SNOW_RELIEF.search(t) for t in short):
         return colour
     return colour + (np.array(SNOW[1]) - colour) * SNOW_LIES
 
