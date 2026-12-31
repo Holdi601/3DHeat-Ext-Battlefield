@@ -144,6 +144,7 @@ its colour map; with `--navmesh`, the surfaces soldiers walk on come too.
 | `--ground-spacing METRES` | 4 | the heightfield's finest spacing; nodes finer than this are sampled down. 0 leaves the heightfield out |
 | `--detail-budget N` | every copy at its coarsest level, plus a quarter, at least 1,500,000 | a ceiling on triangles. The meshes costing most drop a level of detail at a time until it fits; if even the coarsest levels do not, the smallest copies are left out first. The terrain backdrop is never coarsened or left out |
 | `--skip TEXT` | | leave out static model groups whose partition name contains TEXT; repeat it for several. A game mode's layer, for instance |
+| `--no-lod-steps` | off | write the level as one mesh, without the levels of detail [below](#levels-of-detail) |
 | `--by-mesh` | off | for finding what a part is: one part per source mesh and material, named `<part> \| <mesh> \| <material>`; a much larger file |
 | `--clamped-uvs` | off | for a renderer that cannot repeat a texture: cut every textured triangle into pieces whose coordinates lie within 0..1, and draw a triangle that would need more than 4 pieces in its texture's average colour, in a part `<part> (average colour)` |
 
@@ -152,6 +153,18 @@ why, the triangles per part (and with `--textures` how many textures, and how
 many sections found their colour map), what the ground is, and with
 `--navmesh` how many navigation tiles were read. Nothing is written about the level beyond the
 geometry: no names, no metadata (see [Output format](https://holdi601.github.io/3DHeat-GameFiles/output-format.html)).
+
+### Levels of detail
+
+A mesh that is placed often, or that has coarser levels of its own, is written
+once in every level of detail the game has of it, with its copies as placements;
+3DHeat draws each copy in the level the game would at that distance (the
+distances are the game's, from the lod group a mesh refers to), a tree far away
+as the game's three crossed pictures of it. What stands once in one shape is
+melted into the level and cut into cells with simplified shapes for the
+distance. **Level detail** in the viewer chooses: Full keeps to the game's
+distances as its files store them, Automatic shrinks them while frames run late,
+Simplified draws the coarsest shapes. `--detail-budget` counts a kept mesh's triangles once, not once a copy.
 
 The terrain budget is separate: the heightfield and the backdrop are never
 coarsened by `--detail-budget`; `--ground-spacing` sizes the heightfield.

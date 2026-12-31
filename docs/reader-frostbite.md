@@ -706,9 +706,26 @@ In `_cu` (leaves, grass) and `_ca` (colour and alpha) it is opacity: 90% and
 0 or 1, at least 1% below 0.5 and at least 5% above is written with its alpha,
 as PNG, and its
 material as glTF `alphaMode` MASK, `alphaCutoff` 0.5, double-sided; leaf cards
-then show leaves, not their black corners. One tree's leaf map has no alpha at
-all (4 of 255 at most): its fronds are cut by geometry, and with only the first
-two conditions the whole crown was cut away.
+then show leaves, not their black corners.
+
+Battlefield 6 cuts its leaves out by a texture of their own, `..._a` beside
+`..._cu` (164 of 168 `_cu` maps of one level have one, and all 1,012 shader
+blocks that draw such a map hold both). In the pictures a tree is drawn as from
+afar it is the opacity; in a leaf sheet it is the distance to the leaf's edge,
+with the edge at one half, so the same cut-off serves both. The colour map's own
+alpha there says leaf or wood, or nothing at all (a pine's is 255, a palm's 0
+throughout), and cut trees into ragged sheets. `_cs` maps have such neighbours
+too (59 in that level), on trims and facades that are not cut out: those are
+left alone.
+
+**Lod groups.** The one import of a mesh's ebx is its `MeshLodGroup`
+(`common/artsetup/lodgroups/props_medium` and the like, 32 in one level): from
+the instance's start, floats at `+0x38`, `+0x48`, `+0x3C`, `+0x5C` and `+0x40` are
+the distances in metres at which the second to sixth level of detail take over
+(props_tiny 3, 8, 15, 20, 25; architecture_small 15, 35, 70, 120, 190;
+vegetation_tree 10, 30, 110, 180, 200), and `+0x58` the share of the screen under
+which nothing is drawn. The field names are not in the game; the order is the
+only one in which these numbers rise in every group.
 
 Texture coordinates are vertex usage `0x21`, two halves (format 6) or two
 floats (format 2). Sections carry up to three more sets (`0x22` to `0x24`) for

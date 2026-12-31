@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.15.0 (unreleased)
+
+- Battlefield 6: a mesh placed often, or one with coarser levels of its own, is written once in each of the game's own
+  levels of detail with its copies as placements, instead of melted into the level copy by copy (3DHeat-GameFiles
+  1.8.1 `placedkinds`). How far each level is drawn is the game's too, from the lod group the mesh refers to
+  (`frostbitelevel.lod_groups`); a tree ends in the three crossed pictures the game draws it as from afar. Object
+  variations, tints, facades, overlays and destructible meshes are as before; what stands once and has one shape is
+  still melted and gets the simplified steps of 0.14.0. A level holds more detail in less: a mesh costs its triangles
+  once, however many copies stand there. `level --no-lod-steps` writes one melted mesh as before; so do
+  `--clamped-uvs` and `--by-mesh`.
+- Battlefield 6: leaves and bushes are cut out by the opacity map beside their colour map (`..._a` beside `..._cu`),
+  not by the colour map's own alpha, which there says leaf or wood: trees were ragged sheets, some with no cut at all.
+- Battlefield 6 levels extracted before are outdated (`BF6_LEVELS_OUTPUT_VERSION`).
+
 ## 0.14.1 (unreleased)
 
 **On Windows, and you use this program on its own (without the 3DHeat app)? Please download this version once by hand.**

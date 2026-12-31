@@ -237,6 +237,19 @@ CUTOUT_NAME = re.compile(r"_c[ua](_\d+)?$", re.I)
 ALPHA_CUTOFF = 0.5
 
 
+def opacity_map(name: str, headers) -> str | None:
+    """
+    The texture that cuts a `_cu` colour map out: the `_a` map of its name, where the level has one.
+
+    Battlefield 6's leaves and the pictures its trees are drawn as from afar have one (164 of 168 `_cu` maps in the
+    level checked, and every shader block that draws such a map holds both): the opacity, or for a leaf sheet the
+    distance to the leaf's edge with the edge at one half. The colour map's own alpha there is another mask - leaf or
+    wood - and cut a tree into ragged sheets.
+    """
+    other = re.sub(r"_cu(_\d+)?$", r"_a\1", name, flags=re.I)
+    return other if other != name and other in headers else None
+
+
 def is_cutout(name: str, rgba: np.ndarray) -> bool:
     """
     Whether a colour map's alpha cuts its surface out: named for it, and the

@@ -404,6 +404,8 @@ def _level(args, max_bytes: int | None = None, attempt: int = 0) -> int:
     if game is not None:
         return _legacy_level(game, install, args)
     _game_label(install)
+    from . import lodsteps
+
     out = args.out or levelshome.default(f"{Path(args.level).stem}.glb", _level_folder(install))
     out.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -418,6 +420,7 @@ def _level(args, max_bytes: int | None = None, attempt: int = 0) -> int:
             navmesh=args.navmesh,
             by_mesh=args.by_mesh,
             max_bytes=max_bytes,
+            kinds=lodsteps.ENABLED and not args.clamped_uvs and out.suffix.lower() == ".glb",
         )
     except UnsupportedFrostbite as exc:
         print(exc, file=sys.stderr)
@@ -456,12 +459,14 @@ def _level(args, max_bytes: int | None = None, attempt: int = 0) -> int:
             "(--detail-budget raises it)"
         )
     kinds: dict[str, list[int]] = {}
-    for part, piece in model.parts.items():
+    pieces = [(part, piece, 1) for part, piece in model.parts.items()]
+    pieces += [(part, piece, len(k.rows)) for k in model.kinds for part, piece in k.levels[0].items()]
+    for part, piece, copies in pieces:
         part = part.replace(" (destructible)", "").replace(" (tinted bright)", "").replace(" (tinted)", "")
         short = (piece.texture or "").rsplit("/", 1)[-1].split(" brightened ")[0]
         kind = part[: -len(short) - 1] if piece.texture and part.endswith(" " + short) else part
         entry = kinds.setdefault(kind, [0, 0])
-        entry[0] += sum(len(f) for f in piece.faces)
+        entry[0] += sum(len(f) for f in piece.faces) * copies
         entry[1] += 1 if piece.texture else 0
     for kind, (triangles, textures) in sorted(kinds.items()):
         print(f"  {triangles:>12,}  {kind}" + (f", {textures:,} texture{'s' if textures > 1 else ''}" if textures else ""))
@@ -625,9 +630,9 @@ def parser() -> argparse.ArgumentParser:
         "--no-lod-steps",
         action="store_true",
         help=(
-            "keep the level as one mesh: without it, its structures are cut into cells with "
-            "simplified shapes for the distance, so 3DHeat's Level detail has steps (Full stays "
-            "the level as written)"
+            "keep the level as one mesh: without it, Battlefield 6 meshes that repeat are written once in each "
+            "of the game's own levels of detail, and the other structures are cut into cells with simplified "
+            "shapes for the distance, so 3DHeat's Level detail has steps"
         ),
     )
     p.add_argument(

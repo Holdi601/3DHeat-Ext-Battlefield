@@ -599,6 +599,12 @@ def variant_keys(key: bytes, hashes: np.ndarray, links) -> list[bytes]:
     return out
 
 
+def _billboard(lod) -> bool:
+    """Whether a level of detail is nothing but the pictures a tree or bush is drawn as from afar (`M_Billboard`)."""
+    drawn = [s.material for i, s in enumerate(lod.sections) if i in lod.drawn]
+    return bool(drawn) and all(re.search(r"billboard", m, re.I) for m in drawn)
+
+
 def _proxy(lod, finest) -> bool:
     """Whether a level of detail is a distant-view stand-in rather than the mesh."""
     own = {s.material.lower() for i, s in enumerate(finest.sections) if i in finest.drawn}
@@ -684,8 +690,29 @@ class Piece:
 
 
 @dataclass
+class MeshKind:
+    """A mesh kept as itself: what each of its levels of detail draws, in its own space, and its copies."""
+
+    mesh: str
+    #: The part it would be melted into (`category`).
+    kind: str
+    #: Finest first: the parts one copy at the origin gives (`_draw`).
+    levels: list[dict[str, Piece]]
+    #: (n, 4, 4) rows as stored.
+    rows: np.ndarray
+    #: How far each level but the last is drawn, for a copy of size 1; None where the game's is not known.
+    distances: list[float] | None = None
+    destructible: bool = False
+
+    def triangles(self, level: int = 0) -> int:
+        return sum(len(f) for piece in self.levels[level].values() for f in piece.faces)
+
+
+@dataclass
 class LevelModel:
     parts: dict[str, Piece] = field(default_factory=dict)
+    #: Meshes written once per level of detail with their copies as placements, not melted into `parts`.
+    kinds: list[MeshKind] = field(default_factory=list)
     placements: Placements = field(default_factory=Placements)
     budget: int = 0
     coarser: int = 0
@@ -740,6 +767,10 @@ class LevelModel:
 
     def triangles(self) -> int:
         return sum(len(f) for piece in self.parts.values() for f in piece.faces)
+
+    def pieces(self) -> list[tuple[str, Piece]]:
+        """Every drawn piece with its part's name: the melted parts and the kinds' levels."""
+        return list(self.parts.items()) + [p for k in self.kinds for level in k.levels for p in level.items()]
 
 
 #: Swatches a palette side has: 16 x 16 cells of 16 texels in the 256 x 256
@@ -847,12 +878,13 @@ def brighten_tints(model) -> int:
     made.
     """
     largest: dict[str, float] = {}
-    for name, piece in model.parts.items():
+    pieces = model.pieces()
+    for name, piece in pieces:
         if TINTED_BRIGHT in name and piece.colours:
             top = float(max(c.max() for c in piece.colours))
             largest[piece.texture] = max(largest.get(piece.texture, 1.0), top)
     made = 0
-    for name, piece in model.parts.items():
+    for name, piece in pieces:
         if TINTED_BRIGHT not in name or piece.texture not in largest:
             continue
         scale = largest[piece.texture]
@@ -1127,6 +1159,154 @@ def _short(texture: str) -> str:
     return texture.rsplit("/", 1)[-1]
 
 
+def _draw(level, links, model, mesh: str, lod, sections, rows: np.ndarray, kind: str, breakable: bool, textures: int,
+          by_mesh: bool, parts: dict[str, Piece], backdrop_uv: list) -> tuple[int, int]:
+    """
+    One level of detail of a mesh, drawn at every copy of `rows` into `parts`: each section in the colour map, tint,
+    facade or overlay its shader block gives it. The sections (once a look) given a colour map, and all of them.
+    """
+    textured = drawn = 0
+    mirrored = np.linalg.det(rows[:, :3, :3].astype(np.float64)) < 0
+    variations = variation_hashes(rows)
+    for section in sections:
+        if BLOCKOUT.search(section.material):
+            model.blockout += len(section.faces) * len(rows)
+            continue
+        keys = variant_keys(lod.sections[section.index].key, variations, links)
+        for key in dict.fromkeys(keys):
+            # Counted per look, as `textured` is: a section in two variations is two.
+            drawn += 1
+            chosen_rows = np.array([k == key for k in keys])
+            group, flipped = rows[chosen_rows], mirrored[chosen_rows]
+            if key != lod.sections[section.index].key:
+                model.varied += len(group)
+            texture = None
+            if textures and links is not None and section.uvs is not None:
+                texture = links.variant_colour_map(mesh, section.material, key, lod.sections[section.index].key)
+            if texture is not None and texture not in model.images:
+                # A backdrop's map is one picture of kilometres of land: it is read larger.
+                largest = max(textures, BACKDROP_SIDE) if kind == BACKDROP_PART else textures
+                try:
+                    model.images[texture] = _colour_map(level, links, texture, largest)
+                except UnsupportedFrostbite:
+                    model.images[texture] = None
+            if texture is not None and model.images[texture] is None:
+                texture = None
+            uvs_of = section.uvs
+            image = model.images.get(texture) if texture is not None else None
+            sheet = None
+            if image is not None and CUTOUT_NAME.search(texture.rsplit("/", 1)[-1]):
+                sheet = _sheet_uvs(section)
+                if sheet is not None:
+                    uvs_of = sheet
+                    model.sheets += len(group)
+                    if image.ndim != 3 or image.shape[2] != 4:
+                        # Opaque - a billboard's print: it covers its
+                        # panel and needs nothing under it.
+                        sheet = None
+            overlay = links.overlay(key) if textures and links is not None else None
+            if overlay is not None and section.uvs2 is not None and _unwrapped(section.uvs2):
+                # An object's overlay (its painted bands, rust and panels) is
+                # an unwrap of the whole object in the second coordinate set,
+                # where the colour map tiles a trim sheet through the first;
+                # the overlay is what the object looks like from afar.
+                if overlay not in model.images:
+                    try:
+                        model.images[overlay] = _colour_map(level, links, overlay, textures)
+                    except UnsupportedFrostbite:
+                        model.images[overlay] = None
+                if model.images[overlay] is not None:
+                    texture, uvs_of = overlay, section.uvs2
+                    model.overlaid += 1
+            tint = _tint(model, texture, links.tints.get(key)) if texture is not None and links is not None else None
+            # (texture, its coordinates, which triangles - None for all -, vertex tints or a tint, or None)
+            drawings = [(texture, uvs_of, None, tint)]
+            if texture is None and textures and links is not None and section.palette is not None:
+                painted = _facade_drawings(level, links, model, key, section, textures)
+                painted = painted or _palette_drawings(level, links, model, key, section, textures)
+                if painted:
+                    drawings = painted
+                    texture = painted[0][0]
+                    model.facades += len(section.faces) * len(group)
+                else:
+                    # A backdrop that looks its colours up in a palette and
+                    # names no facade array: each vertex says which swatch,
+                    # so the palette is drawn through those, each at its
+                    # swatch's centre.
+                    palette = links.palette(key)
+                    if palette is not None and palette not in model.images:
+                        try:
+                            model.images[palette] = _colour_map(level, links, palette, textures)
+                        except UnsupportedFrostbite:
+                            model.images[palette] = None
+                    if palette is not None and model.images[palette] is not None:
+                        texture = palette
+                        drawings = [(palette, _palette_uvs(section.palette), None, None)]
+            textured += texture is not None
+            world = place(section.positions, group)
+            copies = len(group)
+            every = section.faces[None, :, :] + (np.arange(copies) * len(section.positions))[:, None, None]
+            # A mirrored copy turns its triangles inside out; winding them the
+            # other way round keeps the computed normals pointing outwards.
+            every[flipped] = every[flipped][:, :, ::-1]
+            if breakable:
+                model.destructible += len(section.faces) * len(group)
+            for texture, uvs_of, subset, tint in drawings:
+                points = world
+                uvs = np.tile(uvs_of, (copies, 1)) if texture is not None else None
+                colours = None
+                if tint is not None:
+                    colours = np.tile(tint, (copies, 1)) if np.ndim(tint) == 2 else np.tile(tint, (len(world), 1))
+                    model.tinted += copies
+                tri = every.reshape(-1, 3)
+                if subset is not None:
+                    # Some of the section's triangles: their points alone.
+                    used, local = np.unique(every[:, subset].reshape(-1, 3), return_inverse=True)
+                    tri, points = local.reshape(-1, 3), world[used]
+                    uvs = uvs[used] if uvs is not None else None
+                    colours = colours[used] if colours is not None else None
+                if kind == BACKDROP_PART:
+                    skirts = card_faces(points, tri)
+                    model.skirts += int(skirts.sum())
+                    tri = tri[~skirts]
+                part = kind if texture is None else f"{kind} {_short(texture)}" + _tint_suffix(colours)
+                if breakable:
+                    part += DESTRUCTIBLE
+                if by_mesh:
+                    part = f"{part} | {mesh} | {section.material}"
+                if sheet is not None:
+                    # The surface the sheet is painted on, under it: the block's
+                    # colour map other than the sheet, through the first set.
+                    # Without it the sheet's empty texels show whatever is
+                    # behind the panel - the inside of the wall.
+                    base = links.colour_map(mesh, section.material, key, skip=CUTOUT_NAME)
+                    if base is not None and base not in model.images:
+                        try:
+                            model.images[base] = _colour_map(level, links, base, textures)
+                        except UnsupportedFrostbite:
+                            model.images[base] = None
+                    if base is not None and model.images[base] is not None:
+                        under_tint = _tint(model, base, links.tints.get(key))
+                        under_colours = None if under_tint is None else np.tile(under_tint, (len(points), 1))
+                        under = f"{kind} {_short(base)}" + _tint_suffix(under_colours)
+                        under += DESTRUCTIBLE if breakable else ""
+                        if by_mesh:
+                            under = f"{under} | {mesh} | {section.material}"
+                        parts.setdefault(
+                            under, Piece(texture=base, tinted=under_colours is not None)
+                        ).add(points, tri, np.tile(section.uvs, (copies, 1)), under_colours)
+                        points = _lifted(points, tri, SHEET_LIFT)
+                piece = parts.setdefault(part, Piece(texture=texture, tinted=colours is not None))
+                piece.add(points, tri, uvs, colours)
+            if kind == BACKDROP_PART and links is not None and section.uvs is not None:
+                # The backdrop's colour map colours the heightfield, textured
+                # export or not.
+                colour = links.colour_map(mesh, section.material, key)
+                if colour is not None:
+                    backdrop_uv.append((world, np.tile(section.uvs, (copies, 1)), colour))
+    return textured, drawn
+
+
 def build_level(
     root: str | Path,
     name: str,
@@ -1140,6 +1320,7 @@ def build_level(
     by_mesh: bool = False,
     report=print,
     max_bytes: int | None = None,
+    kinds: bool = False,
 ) -> LevelModel:
     """
     Read a level and place its meshes, at levels of detail that fit `budget`,
@@ -1150,6 +1331,10 @@ def build_level(
     colours. The terrain heightfield is drawn no finer than `ground_spacing`
     metres; 0 leaves it out. `ground_texture`, in metres a pixel, bakes the
     terrain decals into the heightfield's colour where they are; 0 does not.
+
+    With `kinds`, a mesh placed often, or one with coarser levels of its own,
+    is kept as itself in every level (`LevelModel.kinds`): it costs its
+    triangles once, however many copies stand there.
     """
     from heat3d_gamefiles.detail import DEFAULT_BUDGET, auto_budget, choose_levels
 
@@ -1218,9 +1403,21 @@ def build_level(
         if category(m, [x.material for x in lods[0].sections]) in GROUND_PARTS
     }
     model.budget = budget if budget else max(DEFAULT_BUDGET, auto_budget(costs, pinned=terrain))
+    room = GLB_TARGET if max_bytes is None else max_bytes
+    own: dict[str, int] = {}
+    if kinds and not by_mesh:
+        own, taken = _own_levels(sets, costs, terrain, model.budget, room)
+        room -= taken
+        if len(own) == len(sets) and own:
+            # A level has a melted mesh, whatever else stands in it: here the lightest of all.
+            del own[min(own, key=lambda m: costs[m][0] * costs[m][1][0])]
+    every_set, sets = sets, {m: s for m, s in sets.items() if m not in own}
+    costs = {m: c for m, c in costs.items() if m not in own}
+    if own and not budget:
+        model.budget = max(DEFAULT_BUDGET, auto_budget(costs, pinned=terrain))
     chosen = choose_levels(costs, model.budget, pinned=terrain)
-    chosen = fit_bytes(sets, costs, chosen, terrain, model, GLB_TARGET if max_bytes is None else max_bytes)
-    model.coarser = sum(1 for m, level_ in chosen.items() if level_ > 0)
+    chosen = fit_bytes(sets, costs, chosen, terrain, model, room)
+    model.coarser = sum(1 for m, level_ in [*chosen.items(), *own.items()] if level_ > 0)
     keep = _fit(sets, placements, chosen, terrain, model)
 
     textured = drawn = 0
@@ -1239,145 +1436,17 @@ def build_level(
         if kind not in GROUND_PARTS and _mesh_card(sections, rows):
             model.skipped[mesh] = "pictures on cards"
             continue
-        mirrored = np.linalg.det(rows[:, :3, :3].astype(np.float64)) < 0
-        variations = variation_hashes(rows)
         breakable = destructible(level, mesh)
-        for section in sections:
-            if BLOCKOUT.search(section.material):
-                model.blockout += len(section.faces) * len(rows)
-                continue
-            keys = variant_keys(lod.sections[section.index].key, variations, links)
-            for key in dict.fromkeys(keys):
-                # Counted per look, as `textured` is: a section in two variations is two.
-                drawn += 1
-                chosen_rows = np.array([k == key for k in keys])
-                group, flipped = rows[chosen_rows], mirrored[chosen_rows]
-                if key != lod.sections[section.index].key:
-                    model.varied += len(group)
-                texture = None
-                if textures and links is not None and section.uvs is not None:
-                    texture = links.variant_colour_map(mesh, section.material, key, lod.sections[section.index].key)
-                if texture is not None and texture not in model.images:
-                    # A backdrop's map is one picture of kilometres of land: it is read larger.
-                    largest = max(textures, BACKDROP_SIDE) if kind == BACKDROP_PART else textures
-                    try:
-                        model.images[texture] = _colour_map(level, links, texture, largest)
-                    except UnsupportedFrostbite:
-                        model.images[texture] = None
-                if texture is not None and model.images[texture] is None:
-                    texture = None
-                uvs_of = section.uvs
-                image = model.images.get(texture) if texture is not None else None
-                sheet = None
-                if image is not None and CUTOUT_NAME.search(texture.rsplit("/", 1)[-1]):
-                    sheet = _sheet_uvs(section)
-                    if sheet is not None:
-                        uvs_of = sheet
-                        model.sheets += len(group)
-                        if image.ndim != 3 or image.shape[2] != 4:
-                            # Opaque - a billboard's print: it covers its
-                            # panel and needs nothing under it.
-                            sheet = None
-                overlay = links.overlay(key) if textures and links is not None else None
-                if overlay is not None and section.uvs2 is not None and _unwrapped(section.uvs2):
-                    # An object's overlay (its painted bands, rust and panels) is
-                    # an unwrap of the whole object in the second coordinate set,
-                    # where the colour map tiles a trim sheet through the first;
-                    # the overlay is what the object looks like from afar.
-                    if overlay not in model.images:
-                        try:
-                            model.images[overlay] = _colour_map(level, links, overlay, textures)
-                        except UnsupportedFrostbite:
-                            model.images[overlay] = None
-                    if model.images[overlay] is not None:
-                        texture, uvs_of = overlay, section.uvs2
-                        model.overlaid += 1
-                tint = _tint(model, texture, links.tints.get(key)) if texture is not None and links is not None else None
-                # (texture, its coordinates, which triangles - None for all -, vertex tints or a tint, or None)
-                drawings = [(texture, uvs_of, None, tint)]
-                if texture is None and textures and links is not None and section.palette is not None:
-                    painted = _facade_drawings(level, links, model, key, section, textures)
-                    painted = painted or _palette_drawings(level, links, model, key, section, textures)
-                    if painted:
-                        drawings = painted
-                        texture = painted[0][0]
-                        model.facades += len(section.faces) * len(group)
-                    else:
-                        # A backdrop that looks its colours up in a palette and
-                        # names no facade array: each vertex says which swatch,
-                        # so the palette is drawn through those, each at its
-                        # swatch's centre.
-                        palette = links.palette(key)
-                        if palette is not None and palette not in model.images:
-                            try:
-                                model.images[palette] = _colour_map(level, links, palette, textures)
-                            except UnsupportedFrostbite:
-                                model.images[palette] = None
-                        if palette is not None and model.images[palette] is not None:
-                            texture = palette
-                            drawings = [(palette, _palette_uvs(section.palette), None, None)]
-                textured += texture is not None
-                world = place(section.positions, group)
-                copies = len(group)
-                every = section.faces[None, :, :] + (np.arange(copies) * len(section.positions))[:, None, None]
-                # A mirrored copy turns its triangles inside out; winding them the
-                # other way round keeps the computed normals pointing outwards.
-                every[flipped] = every[flipped][:, :, ::-1]
-                if breakable:
-                    model.destructible += len(section.faces) * len(group)
-                for texture, uvs_of, subset, tint in drawings:
-                    points = world
-                    uvs = np.tile(uvs_of, (copies, 1)) if texture is not None else None
-                    colours = None
-                    if tint is not None:
-                        colours = np.tile(tint, (copies, 1)) if np.ndim(tint) == 2 else np.tile(tint, (len(world), 1))
-                        model.tinted += copies
-                    tri = every.reshape(-1, 3)
-                    if subset is not None:
-                        # Some of the section's triangles: their points alone.
-                        used, local = np.unique(every[:, subset].reshape(-1, 3), return_inverse=True)
-                        tri, points = local.reshape(-1, 3), world[used]
-                        uvs = uvs[used] if uvs is not None else None
-                        colours = colours[used] if colours is not None else None
-                    if kind == BACKDROP_PART:
-                        skirts = card_faces(points, tri)
-                        model.skirts += int(skirts.sum())
-                        tri = tri[~skirts]
-                    part = kind if texture is None else f"{kind} {_short(texture)}" + _tint_suffix(colours)
-                    if breakable:
-                        part += DESTRUCTIBLE
-                    if by_mesh:
-                        part = f"{part} | {mesh} | {section.material}"
-                    if sheet is not None:
-                        # The surface the sheet is painted on, under it: the block's
-                        # colour map other than the sheet, through the first set.
-                        # Without it the sheet's empty texels show whatever is
-                        # behind the panel - the inside of the wall.
-                        base = links.colour_map(mesh, section.material, key, skip=CUTOUT_NAME)
-                        if base is not None and base not in model.images:
-                            try:
-                                model.images[base] = _colour_map(level, links, base, textures)
-                            except UnsupportedFrostbite:
-                                model.images[base] = None
-                        if base is not None and model.images[base] is not None:
-                            under_tint = _tint(model, base, links.tints.get(key))
-                            under_colours = None if under_tint is None else np.tile(under_tint, (len(points), 1))
-                            under = f"{kind} {_short(base)}" + _tint_suffix(under_colours)
-                            under += DESTRUCTIBLE if breakable else ""
-                            if by_mesh:
-                                under = f"{under} | {mesh} | {section.material}"
-                            model.parts.setdefault(
-                                under, Piece(texture=base, tinted=under_colours is not None)
-                            ).add(points, tri, np.tile(section.uvs, (copies, 1)), under_colours)
-                            points = _lifted(points, tri, SHEET_LIFT)
-                    piece = model.parts.setdefault(part, Piece(texture=texture, tinted=colours is not None))
-                    piece.add(points, tri, uvs, colours)
-                if kind == BACKDROP_PART and links is not None and section.uvs is not None:
-                    # The backdrop's colour map colours the heightfield, textured
-                    # export or not.
-                    colour = links.colour_map(mesh, section.material, key)
-                    if colour is not None:
-                        backdrop_uv.append((world, np.tile(section.uvs, (copies, 1)), colour))
+        done, every = _draw(level, links, model, mesh, lod, sections, rows, kind, breakable, textures, by_mesh,
+                            model.parts, backdrop_uv)
+        textured += done
+        drawn += every
+    groups = lod_groups(level) if own else {}
+    for mesh, first in own.items():
+        done, every = _add_kind(level, links, model, mesh, every_set[mesh], first,
+                                np.concatenate(placements.meshes[mesh]), textures, groups)
+        textured += done
+        drawn += every
     model.textured = (textured, drawn)
     model.brightened = brighten_tints(model)
 
@@ -1385,6 +1454,7 @@ def build_level(
         _add_ground(level, model, ground_spacing, backdrop_uv, links, ground_texture, report)
     # Far scenery and stray copies: kept within reach of the play area and the heightfield (`REACH`).
     origins = [np.concatenate(placements.meshes[m])[keep[m]][:, 3, :3] for m in sets if m not in terrain]
+    origins += [k.rows[:, 3, :3] for k in model.kinds]
     origins = [o for o in origins if len(o)]
     area = play_rect(np.concatenate(origins)) if origins else None
     if model.square is not None:
@@ -1397,6 +1467,12 @@ def build_level(
             model.beyond += model.parts[name].keep_within(reach)
             if not model.parts[name].faces:
                 del model.parts[name]
+        for one in model.kinds:
+            x, z = one.rows[:, 3, 0], one.rows[:, 3, 2]
+            inside = (x >= reach[0]) & (z >= reach[1]) & (x <= reach[2]) & (z <= reach[3])
+            model.beyond += int((~inside).sum()) * one.triangles()
+            one.rows = one.rows[inside]
+        model.kinds = [k for k in model.kinds if len(k.rows)]
     if navmesh:
         from .frostbitenav import soldier_layer
 
@@ -1415,6 +1491,124 @@ def build_level(
     return model
 
 
+def _own_levels(sets, costs, terrain, budget: int, room: int) -> tuple[dict[str, int], int]:
+    """
+    The meshes to keep as themselves, each with the finest of its levels to write, and the bytes they take: every
+    mesh `worth_placing`, but terrain and water, their levels' triangles - once each - within `budget` and their bytes
+    within three quarters of `room`, the costliest going without their finest first.
+    """
+    from heat3d_gamefiles.detail import choose_levels
+    from heat3d_gamefiles.placedkinds import worth_placing
+
+    triangles, sizes = {}, {}
+    for mesh, (copies, each) in costs.items():
+        lods = sets[mesh][1]
+        if mesh in terrain or category(mesh, [x.material for x in lods[0].sections]).startswith("water"):
+            continue
+        if not each[0] or not worth_placing(copies, each):
+            continue
+        bytes_ = [VERTEX_BYTES * _lod_vertices(lod) + TRIANGLE_BYTES * lod.triangles for lod in lods]
+        triangles[mesh] = (1, [sum(each[i:]) for i in range(len(each))])
+        sizes[mesh] = (1, [sum(bytes_[i:]) for i in range(len(bytes_))])
+    first = choose_levels(triangles, budget)
+    first = choose_levels(sizes, room * 3 // 4, start=first)
+    return first, sum(sizes[m][1][i] for m, i in first.items())
+
+
+#: A MeshLodGroup, the one asset a mesh's own ebx refers to: how far each level of detail of the meshes of its kind
+#: (`.../lodgroups/props_medium`) is drawn. Its type, and where its first instance holds the distance to the second,
+#: third ... sixth level (a mesh has six at most). Read off the 20 groups the meshes of one level refer to: only in
+#: this order do these numbers rise in every one of them, from 3, 8, 15, 20 and 25 m (tiny props) to 10, 30, 110, 180
+#: and 200 m (trees). The field between them is the share of the screen below which nothing is drawn.
+LODGROUP = bytes.fromhex("e4c441009d48259aa18579632f49565e")
+LODGROUP_DISTANCES = (0x38, 0x48, 0x3C, 0x5C, 0x40)
+
+
+def lod_groups(level) -> dict[bytes, list[float]]:
+    """Each MeshLodGroup's distances in metres, by its partition's GUID."""
+    out = {}
+    for name, entry in level.ebx.items():
+        if "lodgroup" not in name.lower():
+            continue
+        try:
+            p = read_partition(level.read(entry.location), name)
+        except UnsupportedFrostbite:
+            continue
+        if LODGROUP not in p.types or not p.instances or len(p.data) < p.instances[0] + max(LODGROUP_DISTANCES) + 4:
+            continue
+        run = [struct.unpack_from("<f", p.data, p.instances[0] + at)[0] for at in LODGROUP_DISTANCES]
+        if run[0] > 0 and all(a < b < 1e6 for a, b in zip(run, run[1:])):
+            out[p.guid] = run
+    return out
+
+
+def lod_distances(level, mesh: str, groups: dict[bytes, list[float]]) -> list[float] | None:
+    """How far each level of detail of `mesh` but the last is drawn, or None where its group is not among `groups`."""
+    entry = level.ebx.get(mesh)
+    if entry is None:
+        return None
+    try:
+        imports = read_partition(level.read(entry.location), mesh).imports
+    except UnsupportedFrostbite:
+        return None
+    return next((groups[guid] for guid, _ in imports if guid in groups), None)
+
+
+def _add_kind(level, links, model: LevelModel, mesh: str, found, first: int, rows: np.ndarray, textures: int, groups) -> tuple[int, int]:
+    """
+    A mesh as `MeshKind`s, one for each look its copies' object variations give it: every level of detail from `first`
+    on, drawn once at the origin. The finest level's sections given a colour map, and all of them.
+    """
+    meshset, lods = found
+    # The pictures a tree ends in are a stand-in (`_proxy`) no melted copy is drawn as, but right far away: the tree from
+    # the front, the side and above, crossed in it and cut out by their alpha.
+    ends = [e for e in meshset.lods if _billboard(e) and e.chunk in level.chunks and not any(e is lod for lod in lods)]
+    decoded = []
+    for lod in lods[first:] + ends:
+        try:
+            decoded.append((lod, decode_sections(lod, level.chunk(lod.chunk), mesh)))
+        except UnsupportedFrostbite as exc:
+            if not decoded:
+                model.skipped[mesh] = str(exc)
+                return 0, 0
+            break
+    if not decoded[0][1] or not len(rows):
+        return 0, 0
+    decoded = decoded[: next((i for i, (_, s) in enumerate(decoded) if not s), len(decoded))]
+    kind = category(mesh, [s.material for s in decoded[0][0].sections])
+    if _mesh_card(decoded[0][1], rows):
+        model.skipped[mesh] = "pictures on cards"
+        return 0, 0
+    breakable = destructible(level, mesh)
+    hashes = variation_hashes(rows)
+    looks: dict[tuple, list[int]] = {}
+    for h in np.unique(hashes).tolist():
+        one = np.array([h], np.uint32)
+        look = tuple(variant_keys(lod.sections[s.index].key, one, links)[0] for lod, sections in decoded for s in sections)
+        looks.setdefault(look, []).append(h)
+    distances = lod_distances(level, mesh, groups)
+    if distances is not None:
+        # A level is drawn as far as the game starts drawing the next one here.
+        at = [next(i for i, one in enumerate(meshset.lods) if one is lod) for lod, _ in decoded[1:]]
+        distances = [distances[i - 1] for i in at] if all(0 < i <= len(distances) for i in at) else None
+    textured = drawn = 0
+    for same in looks.values():
+        copies = rows[np.isin(hashes, np.array(same, np.uint32))]
+        origin = with_variations(np.eye(4, dtype=np.float32)[None], np.array(same[:1], np.uint32))
+        levels = []
+        for i, (lod, sections) in enumerate(decoded):
+            parts: dict[str, Piece] = {}
+            done, every = _draw(level, links, model, mesh, lod, sections, origin, kind, breakable, textures, False, parts, [])
+            if not i:
+                textured += done
+                drawn += every
+            levels.append({n: p for n, p in parts.items() if p.faces and sum(len(f) for f in p.faces)})
+        levels = levels[: next((i for i, parts in enumerate(levels) if not parts), len(levels))]
+        if levels:
+            model.kinds.append(MeshKind(mesh, kind, levels, copies, distances and distances[: len(levels) - 1], breakable))
+    return textured, drawn
+
+
 def _mesh_card(sections, rows: np.ndarray) -> bool:
     """Whether a mesh's sections, at its largest copy, are pictures on cards (`is_card`)."""
     biggest = rows[np.argmax(np.abs(np.linalg.det(rows[:, :3, :3].astype(np.float64))))][None]
@@ -1428,11 +1622,26 @@ def _mesh_card(sections, rows: np.ndarray) -> bool:
 
 def _colour_map(level, links, texture: str, largest: int) -> np.ndarray:
     """
-    A surface's colour map: RGBA when its alpha cuts the surface out (leaves,
-    fences, decals; see `is_cutout`), else RGB.
+    A surface's colour map: RGBA when it is cut out (leaves, fences, decals), by
+    the opacity map beside it (`opacity_map`) or its own alpha (`is_cutout`),
+    else RGB.
     """
-    from .frostbitematerial import CUTOUT_NAME, is_cutout
+    from .frostbitematerial import ALPHA_CUTOFF, CUTOUT_NAME, is_cutout, opacity_map
 
+    beside = opacity_map(texture, links.headers) if links is not None else None
+    if beside is not None:
+        rgb = _image(level, links, texture, largest)
+        try:
+            opacity = _image(level, links, beside, largest)[:, :, 0]
+        except UnsupportedFrostbite:
+            opacity = None
+        if opacity is not None:
+            if opacity.shape != rgb.shape[:2]:
+                from PIL import Image
+
+                opacity = np.asarray(Image.fromarray(opacity).resize((rgb.shape[1], rgb.shape[0]), Image.BILINEAR))
+            if (opacity >= 255 * ALPHA_CUTOFF).mean() >= 0.005:
+                return np.dstack([rgb, opacity])
     if CUTOUT_NAME.search(texture.rsplit("/", 1)[-1]):
         rgba = _image(level, links, texture, largest, alpha=True)
         return rgba if is_cutout(texture, rgba) else np.ascontiguousarray(rgba[:, :, :3])
@@ -2354,7 +2563,7 @@ def write_level(model: LevelModel, out: str | Path, clamped: bool = False) -> Pa
         base += len(block)
     if not parts:
         raise UnsupportedFrostbite("nothing was placed: no static model group was recognised")
-    size = glb_estimate(positions, parts, tinted)
+    size = glb_estimate(positions, parts, tinted) + kinds_estimate(model)
     if size > GLB_LIMIT - GLB_MARGIN:
         raise TooLarge(size)
     path = write_glb(
@@ -2368,7 +2577,70 @@ def write_level(model: LevelModel, out: str | Path, clamped: bool = False) -> Pa
         # Each part's vertices in the order the writer gives them: the ones its
         # triangles use, by index.
         add_vertex_tints(path, {name: tints[np.unique(faces)] for name, (faces, tints) in tinted.items()})
+    if model.kinds:
+        from heat3d_gamefiles.placedkinds import add_placed_kinds
+
+        st = add_placed_kinds(path, _placed_kinds(model), map_name=path.stem)
+        steps = sum(len(k.levels) > 1 for k in model.kinds)
+        print(
+            f"{st['copies']:,} copies of {len(model.kinds):,} meshes kept as themselves, {steps:,} of them in the game's "
+            f"own levels of detail: {st['triangles']:,} triangles at their finest, {st['unique']:,} in the file.",
+            flush=True,
+        )
     from . import lodsteps
 
     lodsteps.add(path)
     return path
+
+
+def kinds_estimate(model: LevelModel) -> int:
+    """An upper estimate of the bytes the kinds add to the file, as `glb_estimate`'s."""
+    size, images = 0, {}
+    for one in model.kinds:
+        size += len(one.rows) * 60 + 4096
+        for level in one.levels:
+            for piece in level.values():
+                size += piece.count * (VERTEX_BYTES + 4) + sum(f.size for f in piece.faces) * 4 + 1024
+                image = model.images.get(piece.texture) if piece.texture else None
+                if image is not None:
+                    images[id(image)] = image.nbytes // 5
+    return size + sum(images.values())
+
+
+def _placed_kinds(model: LevelModel) -> list:
+    """The kinds as 3DHeat-GameFiles writes them."""
+    from .frostbitematerial import ALPHA_CUTOFF
+    from heat3d_gamefiles.placedkinds import Kind, Surface
+
+    def surface(name: str, piece: Piece, kind: str) -> Surface:
+        image = model.images.get(piece.texture) if piece.texture else None
+        return Surface(
+            np.concatenate(piece.points),
+            np.concatenate(piece.faces),
+            uvs=np.concatenate(piece.uvs) if image is not None else None,
+            colour=None if image is not None else COLOURS.get(kind, COLOURS["structure:props"]),
+            texture=image,
+            alpha_cutoff=ALPHA_CUTOFF if image is not None and image.shape[2] == 4 else None,
+            tints=np.clip(np.concatenate(piece.colours), 0.0, 1.0) ** TINT_GAMMA if piece.tinted and image is not None else None,
+        )
+
+    names: dict[str, int] = {}
+    out = []
+    for one in model.kinds:
+        name = one.mesh.rsplit("/", 1)[-1]
+        names[name] = names.get(name, 0) + 1
+        matrices = one.rows.astype(np.float64)
+        matrices[:, :, 3] = [0.0, 0.0, 0.0, 1.0]
+        out.append(
+            Kind(
+                name if names[name] == 1 else f"{name} {names[name]}",
+                [[surface(n, p, one.kind) for n, p in level.items()] for level in one.levels],
+                matrices,
+                distances=one.distances,
+                labels=[f"lod{i}" for i in range(len(one.levels))],
+                family=one.kind.split(":", 1)[-1],
+                structure=one.kind != "structure:trees",
+                extras={"destructible": True} if one.destructible else {},
+            )
+        )
+    return out

@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "heat3d-ext-battlefield"
-version = "0.14.1"
+version = "0.15.0"
 description = "Battlefield 6, 4 and 1 levels (Frostbite) from your own install into 3DHeat levels: terrain, placed meshes, colour maps, walkable surfaces"
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
 dependencies = [
-    "heat3d-gamefiles @ https://github.com/Holdi601/3DHeat-GameFiles/archive/3f92ae0d7d5de58a954386ac39870287f085c239.zip",
+    "heat3d-gamefiles @ https://github.com/Holdi601/3DHeat-GameFiles/archive/016cb5137ce4ce102b4ec77c6d228eb91c4dc017.zip",
     "numpy>=2.0",
     "Pillow>=10.0",
     "lz4>=4.3",

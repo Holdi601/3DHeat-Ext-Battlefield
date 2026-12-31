@@ -394,8 +394,9 @@ MODELS_OUTPUT_FORMAT = 3
 LEVELS_OUTPUT_VERSION = "0.13.0"
 #: The version whose Battlefield 6 levels are current. 0.13.2: palette buildings drawn through their facade and roof
 #: arrays, block tints carried in the vertices (one image per map) rather than baked into copies. 0.13.4: palette
-#: buildings coloured by their shader's rule, every layout of facade and roof arrays.
-BF6_LEVELS_OUTPUT_VERSION = "0.13.4"
+#: buildings coloured by their shader's rule, every layout of facade and roof arrays. 0.15.0: meshes in the game's own
+#: levels of detail; leaves cut out by their opacity maps.
+BF6_LEVELS_OUTPUT_VERSION = "0.15.0"
 #: The version whose Battlefield V levels are current. 0.13.4: house shells drawn from their texture arrays.
 BFV_LEVELS_OUTPUT_VERSION = "0.13.4"
 

@@ -57,9 +57,9 @@ options:
 usage: heat3d-battlefield-maps level [-h] [-o OUT] [--install INSTALL]
                                      [--detail-budget DETAIL_BUDGET]
                                      [--textures [PIXELS]] [--ground-texture [METRES]]
-                                     [--navmesh] [--by-mesh] [--clamped-uvs]
-                                     [--ground-spacing METRES] [--order FILE]
-                                     [--skip TEXT]
+                                     [--navmesh] [--by-mesh] [--no-lod-steps]
+                                     [--clamped-uvs] [--ground-spacing METRES]
+                                     [--order FILE] [--skip TEXT]
                                      level
 
 positional arguments:
@@ -90,6 +90,11 @@ options:
   --by-mesh             for finding what a part is: one part per source mesh and
                         material, named '<part> | <mesh> | <material>' (a much larger
                         file)
+  --no-lod-steps        keep the level as one mesh: without it, Battlefield 6 meshes
+                        that repeat are written once in each of the game's own levels
+                        of detail, and the other structures are cut into cells with
+                        simplified shapes for the distance, so 3DHeat's Level detail
+                        has steps
   --clamped-uvs         for a renderer that cannot repeat a texture: cut every
                         textured triangle into pieces with UVs inside 0..1, and draw
                         the ones that would need more than 4 pieces in their texture's

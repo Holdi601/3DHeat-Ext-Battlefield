@@ -160,6 +160,7 @@ heat3d-battlefield-maps level <level> --textures 256 --detail-budget 3000000 --g
 | `--detail-budget N` | a ceiling on triangles (default: every copy at its coarsest, plus a quarter, at least 1,500,000) |
 | `--skip TEXT` | leave out static model groups whose partition name contains TEXT (repeatable) |
 | `--by-mesh` | one part per source mesh and material, for finding what a part is |
+| `--no-lod-steps` | the level as one mesh, without levels of detail |
 | `--clamped-uvs` | for a renderer that cannot repeat a texture |
 
 Exit status: 0 done; 1 reading failed; 2 the game, the file, GameFiles or an
