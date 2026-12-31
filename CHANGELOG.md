@@ -1,16 +1,20 @@
 # Changelog
 
-## 0.15.0 (unreleased)
+## 0.15.0
 
-**On Windows, and you use this program on its own (without the 3DHeat app)? Please download this version once by hand.**
-Versions before this one close when they try to update themselves, and stay the old version.
+- **Battlefield 6 buildings have their real walls.** Many were boxes in one flat colour. Leaves and bushes are cut
+  out properly too.
+- **Battlefield V houses have their real walls, and the ground in Battlefield 4 and Bad Company 2 has its colours.**
+  The ground was white.
+- **No more giant walls around the map.** Painted backdrops and scenery far outside the play area are left out.
+- **Very large maps work.** They ran out of memory or failed at the end. Maps also stay smooth from far away.
+- **Extract your maps again to get all this.** The program offers it by itself.
+- **Coming from 0.12.0 or older:** updating inside the old program does not work on Windows. Close it, click the
+  file that ends in `windows-x64.zip` under **Assets** on this page, unpack it into a new folder and start it from
+  there. Your settings stay. You do this only once: after that, updates install themselves. If you use the 3DHeat
+  app, it updates its tools for you.
 
-1. Close the program.
-2. Under **Assets** below, click the file that ends in `windows-x64.zip`.
-3. Unpack it into a new folder and start the program from there. Your settings stay; the old folder can go.
-
-You only do this once: from this version on, the program's own update works. Tools you installed in the 3DHeat app are
-updated by the app; there is nothing to do.
+### Details
 
 - Battlefield 6: a mesh placed often, or one with coarser levels of its own, is written once in each of the game's own
   levels of detail with its copies as placements, instead of melted into the level copy by copy (3DHeat-GameFiles
@@ -23,6 +27,7 @@ updated by the app; there is nothing to do.
 - Battlefield 6: leaves and bushes are cut out by the opacity map beside their colour map (`..._a` beside `..._cu`),
   not by the colour map's own alpha, which there says leaf or wood: trees were ragged sheets, some with no cut at all.
 - Battlefield 6 levels extracted before are outdated (`BF6_LEVELS_OUTPUT_VERSION`).
+- Everything since 0.12.0 is in this version too; the changes of 0.13.0 to 0.14.1 are listed in `CHANGELOG.md`.
 
 ## 0.14.1 (unreleased)
 
