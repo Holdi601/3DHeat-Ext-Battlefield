@@ -931,6 +931,8 @@ def _resized(picture, x0: float, z0: float, spacing: float, n: int) -> np.ndarra
 GREY_SHARE = 0.1
 #: Texels a side of the blocks in which paints are looked for, and the share of a block they must be.
 PAINT_BLOCK, PAINT_SHARE = 16, 0.015
+#: Blocks with paints a place must have: a yellow field without any blue has a few, the play areas 30 and more.
+PAINT_PLACE = 12
 
 
 def is_tint(rgb: np.ndarray) -> bool:
@@ -939,6 +941,28 @@ def is_tint(rgb: np.ndarray) -> bool:
     t = rgb[::step, ::step].astype(np.int16)
     grey = (t.max(2) - t.min(2) <= 3) & (t.max(2) > BLACK)
     return bool(grey.mean() >= GREY_SHARE)
+
+
+def _places(wide: np.ndarray, paints: np.ndarray) -> np.ndarray:
+    """The connected parts of `wide` with at least `PAINT_PLACE` of `paints` in them."""
+    out = np.zeros_like(wide)
+    left = wide.copy()
+    for start in zip(*np.nonzero(paints)):
+        if not left[start]:
+            continue
+        left[start] = False
+        part, todo = [start], [start]
+        while todo:
+            r, c = todo.pop()
+            for at in ((r + 1, c), (r - 1, c), (r, c + 1), (r, c - 1)):
+                if 0 <= at[0] < len(left) and 0 <= at[1] < len(left) and left[at]:
+                    left[at] = False
+                    part.append(at)
+                    todo.append(at)
+        rows, cols = np.array(part).T
+        if paints[rows, cols].sum() >= PAINT_PLACE:
+            out[rows, cols] = True
+    return out
 
 
 def without_paints(colour_map, layers):
@@ -954,13 +978,17 @@ def without_paints(colour_map, layers):
     if n % b:
         return colour_map
     share = lambda which: which.reshape(n // b, b, n // b, b).mean((1, 3))
-    # Black is ground no one painted (the sea off Battlefield 1's beaches).
-    paints = (share(mask_colours(rgb.astype(np.int16))) >= PAINT_SHARE) | (share(rgb.max(2) <= BLACK) > 0.5)
+    # No meadow from the air is as green as the marks in Battlefield 1's trenches. Black is ground no one painted (the
+    # sea off its beaches).
+    green = (rgb[..., 1] > 100) & (rgb[..., 1] > 1.7 * np.maximum(rgb[..., 0], rgb[..., 2]))
+    paints = ((share(mask_colours(rgb.astype(np.int16)) | green) >= PAINT_SHARE) |
+              (share(rgb.max(2) <= BLACK) > 0.5))
     if not paints.any():
         return colour_map
     # Three blocks more on every side, then a soft edge.
     wide = np.pad(paints, 3)
     wide = np.max([np.roll(wide, (dz, dx), (0, 1)) for dz in range(-3, 4) for dx in range(-3, 4)], axis=0)[3:-3, 3:-3]
+    wide = _places(wide, paints)
     much = np.asarray(Image.fromarray(wide.astype(np.uint8) * 255).resize((n, n), Image.BILINEAR))
     out = rgb.copy()
     lower = _resized(layers, x0 + spacing / 2, z0 + spacing / 2, spacing, n)

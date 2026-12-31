@@ -256,13 +256,15 @@ def test_the_layers_fill_an_unpainted_edge_in_the_colour_maps_shade():
 
 
 def test_paints_inside_a_picture_from_the_air_give_way_to_the_layers():
-    rgb = np.zeros((256, 256, 3), np.uint8) + np.array([110, 120, 70], np.uint8)
-    rgb[112:144, 112:144] = (0, 255, 0)
-    rgb[:, 224:] = 0
-    layers = (np.full((8, 8, 3), 90, np.uint8), 16.0, 16.0, 32.0)
+    rgb = np.zeros((512, 512, 3), np.uint8) + np.array([110, 120, 70], np.uint8)
+    rgb[224:288, 224:288] = (0, 255, 0)
+    rgb[:, 496:] = 0
+    rgb[20:30, 20:30] = (200, 150, 0)  # a yellow field
+    layers = (np.full((8, 8, 3), 90, np.uint8), 32.0, 32.0, 64.0)
     out = legacyterrain.without_paints((rgb, 0.0, 0.0, 1.0), layers)[0]
-    assert out[128, 128].tolist() == [90, 90, 90] and out[10, 10].tolist() == [110, 120, 70]
-    assert (out[..., 1] < 200).all() and out[128, 250].tolist() == [90, 90, 90]
+    assert out[256, 256].tolist() == [90] * 3 and out[256, 505].tolist() == [90] * 3
+    assert out[100, 100].tolist() == [110, 120, 70] and out[24, 24].tolist() == [200, 150, 0]
+    assert (out[..., 1] < 200).all()
 
 
 def test_a_colour_map_with_much_grey_is_a_tint():
