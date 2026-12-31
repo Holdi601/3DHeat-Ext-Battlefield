@@ -2,6 +2,16 @@
 
 ## 0.14.1 (unreleased)
 
+**On Windows, and you use this program on its own (without the 3DHeat app)? Please download this version once by hand.**
+Versions before this one close when they try to update themselves, and stay the old version.
+
+1. Close the program.
+2. Under **Assets** below, click the file that ends in `windows-x64.zip`.
+3. Unpack it into a new folder and start the program from there. Your settings stay; the old folder can go.
+
+You only do this once: from this version on, the program's own update works. Tools you installed in the 3DHeat app are
+updated by the app; there is nothing to do.
+
 - A very large level no longer runs out of memory while it is built. The test level (a whole city, the one its
   portal levels are cut from) took more than 24 GB and was stopped. Now:
   - decal batches that use the same maps share one array, and the maps stay bytes until they are drawn;
@@ -9,6 +19,8 @@
   - a level is fitted to 1.5 GiB of geometry (was 3.5 GiB). The levels checked all stay under 1.4 GB, so only
     the largest steps to coarser levels of detail.
   Same pictures and same files for every other level.
+- A check for new maps reads a game's item lists and hashes its big archives again only when the game or the tool changed,
+  and no longer holds the PC up while it runs.
 
 ## 0.14.0 (unreleased)
 
