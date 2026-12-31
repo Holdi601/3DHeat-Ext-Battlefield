@@ -90,19 +90,27 @@ BOX_FACES = np.array([[0, 1, 3], [0, 3, 2], [4, 6, 7], [4, 7, 5], [0, 4, 5], [0,
                       [2, 3, 7], [2, 7, 6], [0, 2, 6], [0, 6, 4], [1, 5, 7], [1, 7, 3]])
 
 
-def sm_bytes(stride=40, blocks=False, materials=("hut_Material0",), version=10, index_past=False) -> bytes:
-    """A StandardMesh file: header and box, a decoy collision block, then the box once per material."""
+def sm_bytes(stride=40, blocks=False, materials=("hut_Material0",), version=10, index_past=False, lods=1) -> bytes:
+    """A StandardMesh file: header and box, a decoy collision block, then the box once per material; every coarser
+    level of detail leaves two of its triangles out."""
     out = struct.pack("<II", version, 0) + struct.pack("<6f", *BOX.min(0), *BOX.max(0))
     out += struct.pack("<4I", 2, 0, 7, 0) + b"collision" + bytes(12)
-    out += struct.pack("<II", 1, len(materials))
+    out += struct.pack("<I", lods)
+    for lod in range(lods):
+        out += _sm_level(stride, blocks, materials, index_past, len(BOX_FACES) - 2 * lod)
+    return out
+
+
+def _sm_level(stride, blocks, materials, index_past, triangles) -> bytes:
+    out = struct.pack("<I", len(materials))
     for name in materials:
         out += struct.pack("<I", len(name)) + name.encode() + struct.pack("<9I", 0, 0, 0, 4, 0x411, stride,
-                                                                          len(BOX), 36, 0)
+                                                                          len(BOX), 3 * triangles, 0)
     for _ in materials:
         heads = [struct.pack("<3f3f2f", *p, 0, 1, 0, p[0] / 2 + 0.5, p[2] * 2 + 0.5) for p in BOX]
         rest = [b"\xff" * (stride - 32)] * len(BOX)  # not-a-number: read interleaved, a two-block file fails
         out += b"".join(heads) + b"".join(rest) if blocks else b"".join(h + r for h, r in zip(heads, rest))
-        faces = BOX_FACES.copy()
+        faces = BOX_FACES[:triangles].copy()
         if index_past:
             faces[0, 0] = len(BOX)
         out += faces.astype("<u2").tobytes()

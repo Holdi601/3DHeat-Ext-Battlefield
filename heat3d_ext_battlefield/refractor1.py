@@ -118,6 +118,15 @@ class SmError(Refractor1Error):
 
 def read_sm(data: bytes, name: str = "mesh") -> list[SmMaterial]:
     """The finest visible mesh of a StandardMesh file, one entry per material."""
+    return read_sm_lods(data, name, 1)[0]
+
+
+def read_sm_lods(data: bytes, name: str = "mesh", most: int = 16) -> list[list[SmMaterial]]:
+    """
+    The visible meshes of a StandardMesh file, finest first, each one entry per material; `most` of them at most.
+    A level of detail is a material count, the materials' heads and their vertices and indices, and the next one
+    starts right behind it.
+    """
     if len(data) < 32 or struct.unpack_from("<I", data, 0)[0] not in (9, 10):
         raise SmError(f"{name}: not a StandardMesh file of a version this reads")
     for m in _MATERIAL.finditer(data, 32):
@@ -130,13 +139,25 @@ def read_sm(data: bytes, name: str = "mesh") -> list[SmMaterial]:
         if not 1 <= count <= 256 or not 1 <= lods <= 16:
             continue
         try:
-            return _materials(data, start, count, name)
+            finest, end = _materials(data, start, count, name)
         except (SmError, struct.error, ValueError):
             continue
+        out = [finest]
+        while len(out) < min(lods, most):
+            try:
+                (count,) = struct.unpack_from("<I", data, end)
+                if not 1 <= count <= 256:
+                    break
+                coarser, end = _materials(data, end + 4, count, name)
+            except (SmError, struct.error, ValueError):
+                break
+            out.append(coarser)
+        return out
     raise SmError(f"{name}: no visible mesh")
 
 
-def _materials(data: bytes, at: int, count: int, name: str) -> list[SmMaterial]:
+def _materials(data: bytes, at: int, count: int, name: str) -> tuple[list[SmMaterial], int]:
+    """One level of detail, its materials' heads at `at`, and where it ends."""
     heads = []
     for _ in range(count):
         (length,) = struct.unpack_from("<I", data, at)
@@ -168,7 +189,7 @@ def _materials(data: bytes, at: int, count: int, name: str) -> list[SmMaterial]:
             raise SmError(f"{name}: material {material}'s vertices read neither interleaved nor in two blocks")
         out.append(SmMaterial(material, floats[:, 0:3], floats[:, 3:6], floats[:, 6:8], faces))
         at = end
-    return out
+    return out, at
 
 
 def _plausible(floats: np.ndarray, box: np.ndarray, slack: np.ndarray) -> bool:
@@ -458,10 +479,21 @@ def kind_of(folder: str, geometry: str) -> str:
     return category(f"{folder}/{geometry}", [])
 
 
-def build_refractor1_level(install, name: str, textures: int = 0, budget: int = BUDGET, log=print):
-    """The level's terrain and placed meshes as a `legacylevel.LegacyLevelModel`, named as the game names it."""
+def script_distances(template) -> list[float] | None:
+    """Where a geometry's second, third ... level of detail starts by its script, as far as the script says."""
+    starts = template.lod_distances if template is not None else {}
+    run: list[float] = []
+    while starts.get(len(run) + 1, 0.0) > (run[-1] if run else 0.0):
+        run.append(starts[len(run) + 1])
+    return run or None
+
+
+def build_refractor1_level(install, name: str, textures: int = 0, budget: int = BUDGET, log=print, kinds: bool = False):
+    """The level's terrain and placed meshes as a `legacylevel.LegacyLevelModel`, named as the game names it. `kinds`:
+    meshes kept as themselves in the game's own levels of detail (`legacykinds`)."""
     from types import SimpleNamespace
 
+    from . import legacykinds
     from .frostbitelevel import COLOURS, place
     from .legacylevel import LegacyLevelModel, _choose
     from .refractor2 import decode_dds
@@ -492,7 +524,7 @@ def build_refractor1_level(install, name: str, textures: int = 0, budget: int = 
             rows = rows[np.abs(np.linalg.det(rows[:, :3, :3])) > 1e-9]
             if len(rows):
                 pts = materials[0].positions
-                meshes[geometry] = (file, materials, "structure:trees", len(materials[0].faces), pts.min(0), pts.max(0))
+                meshes[geometry] = (file, [materials], "structure:trees", [len(materials[0].faces)], pts.min(0), pts.max(0))
                 copies[geometry] = rows
                 trees += len(rows)
             continue
@@ -511,7 +543,7 @@ def build_refractor1_level(install, name: str, textures: int = 0, budget: int = 
             missing += 1
             continue
         try:
-            materials = read_sm(data, file)
+            lods = read_sm_lods(data, file)
         except SmError as exc:
             unread += 1
             log(f"  unread: {exc}")
@@ -520,8 +552,8 @@ def build_refractor1_level(install, name: str, textures: int = 0, budget: int = 
         rows = rows[np.abs(np.linalg.det(rows[:, :3, :3])) > 1e-9]
         if not len(rows):
             continue
-        pts = np.concatenate([m.positions for m in materials])
-        meshes[geometry] = (file, materials, kind_of(template.folder, file), sum(len(m.faces) for m in materials),
+        pts = np.concatenate([m.positions for m in lods[0]])
+        meshes[geometry] = (file, lods, kind_of(template.folder, file), [sum(len(m.faces) for m in one) for one in lods],
                             pts.min(0), pts.max(0))
         copies[geometry] = rows
     report["placed meshes"] = len(meshes)
@@ -533,11 +565,15 @@ def build_refractor1_level(install, name: str, textures: int = 0, budget: int = 
         report["trees (drawn as a cone the size of the tree)"] = trees
     if skipped:
         report["copies left out (effects, helpers)"] = skipped
-    shims = {n: SimpleNamespace(triangles=[v[3]], mesh=SimpleNamespace(low=v[4], high=v[5])) for n, v in meshes.items()}
-    chosen = _choose(shims, {n: len(v) for n, v in copies.items()}, budget)
+    own = legacykinds.own_meshes({n: (len(copies[n]), v[3]) for n, v in meshes.items()
+                                  if legacykinds.may_be_kept(v[2])}, budget) if kinds else {}
+    budget = max(budget - sum(sum(meshes[n][3][i:]) for n, i in own.items()), budget // 4) if own else budget
+    shims = {n: SimpleNamespace(triangles=v[3], mesh=SimpleNamespace(low=v[4], high=v[5]))
+             for n, v in meshes.items() if n not in own}
+    chosen = {**_choose(shims, {n: len(v) for n, v in copies.items()}, budget), **own}
     images: dict[str, np.ndarray | None] = {}
     textured = flat = 0
-    for geometry, (file, materials, part, _tris, _lo, _hi) in sorted(meshes.items()):
+    for geometry, (file, lods, part, _tris, _lo, _hi) in sorted(meshes.items()):
         if chosen[geometry] < 0:
             report["left out for the budget"] = report.get("left out for the budget", 0) + 1
             continue
@@ -547,35 +583,56 @@ def build_refractor1_level(install, name: str, textures: int = 0, budget: int = 
             rs = files.read(f"standardmesh/{file}.rs")
             shaders = read_rs(rs.decode("latin-1")) if rs else {}
         colour = np.array(COLOURS.get(part, COLOURS["structure:props"]), np.float32)
+        pieces = []
+        for number in range(chosen[geometry], len(lods) if geometry in own else chosen[geometry] + 1):
+            level = []
+            for material in lods[number]:
+                if not len(material.faces):
+                    continue
+                piece = legacykinds.KindPiece(material.positions, material.faces, colour)
+                level.append(piece)
+                image = None
+                shader = shaders.get(material.name.lower())
+                if shader is not None:
+                    path, alpha = shader
+                    key = path.lower()
+                    if key not in images:
+                        data = files.read(key + ".dds") or files.read(key + ".tga") or files.read(key)
+                        images[key] = decode_dds(data, textures, alpha)
+                    image = images[key]
+                if image is None:
+                    if textures:
+                        flat += 1
+                    continue
+                textured += 1
+                piece.texture = f"{part} t_{shader[0].rsplit('/', 1)[-1].lower()}"
+                # The game's texture coordinates run down the image; glTF's do too, from the top.
+                piece.uvs = material.uvs
+                model.textures[piece.texture] = image
+            pieces.append(level)
+        if geometry in own:
+            pieces = pieces[: next((i for i, level in enumerate(pieces) if not level), len(pieces))]
+            if pieces:
+                run = script_distances(scripts.geometries.get(geometry))
+                if run:
+                    # A level of detail the scripts say no distance of is not drawn.
+                    pieces = pieces[: max(len(run) + 1 - chosen[geometry], 1)]
+                distances, drawn = legacykinds.fit_distances(
+                    run, list(range(chosen[geometry], chosen[geometry] + len(pieces))))
+                model.kinds.append(legacykinds.LegacyKind(file, part, pieces[:drawn], rows, distances))
+            continue
         flip = np.linalg.det(rows[:, :3, :3]) < 0
-        for material in materials:
-            if not len(material.faces):
-                continue
-            world = place(material.positions, rows)
-            k = len(material.positions)
-            faces = (material.faces[None, :, :] + (np.arange(len(rows)) * k)[:, None, None]).reshape(-1, 3)
+        for piece in pieces[0]:
+            world = place(piece.points, rows)
+            k = len(piece.points)
+            faces = (piece.faces[None, :, :] + (np.arange(len(rows)) * k)[:, None, None]).reshape(-1, 3)
             if flip.any():
-                mask = np.repeat(flip, len(material.faces))
+                mask = np.repeat(flip, len(piece.faces))
                 faces[mask] = faces[mask][:, ::-1]
-            image = None
-            shader = shaders.get(material.name.lower())
-            if shader is not None:
-                path, alpha = shader
-                key = path.lower()
-                if key not in images:
-                    data = files.read(key + ".dds") or files.read(key + ".tga") or files.read(key)
-                    images[key] = decode_dds(data, textures, alpha)
-                image = images[key]
-            if image is None:
-                if textures:
-                    flat += 1
+            if piece.texture is None:
                 model.add(part, world, faces, colour)
-                continue
-            textured += 1
-            name_part = f"{part} t_{shader[0].rsplit('/', 1)[-1].lower()}"
-            model.textures[name_part] = image
-            # The game's texture coordinates run down the image; glTF's do too, from the top.
-            model.add(name_part, world, faces, colour, np.tile(material.uvs, (len(rows), 1)))
+            else:
+                model.add(piece.texture, world, faces, colour, np.tile(piece.uvs, (len(rows), 1)))
     try:
         terrain = read_terrain(scripts, files)
     except Refractor1Error as exc:

@@ -61,9 +61,13 @@ behind it, which win. The expansions are read over the game's own mod.
   and `staticobjects.con`, with their `if` blocks, `run` and `include` lines and
   variables. A level-of-detail object draws its finest child; a bundle draws
   every child at its offset.
-- **Meshes**: a placed geometry's `StandardMesh` file (`.sm`): the first and
-  finest visible mesh, per material its vertices and 16-bit indices
-  (`refractor1.py`). Its colour maps come from the `.rs` shader file beside it.
+- **Meshes**: a placed geometry's `StandardMesh` file (`.sm`): its visible
+  meshes, one after another from the finest, per material the vertices and
+  16-bit indices (`refractor1.py`). A mesh that repeats is written in every
+  level of detail the scripts give a distance (`GeometryTemplate.setLodDistance
+  <level> <metres>`), or in all of them where they give none
+  (`legacykinds.py`); the others in their finest. Its colour maps come from the
+  `.rs` shader file beside it.
 - **Trees**: drawn as a cone over a trunk, the size of the tree's own
   bounding box.
 - **Terrain**: the 16-bit heightmap the terrain geometry names, scaled by
@@ -79,8 +83,11 @@ behind it, which win. The expansions are read over the game's own mod.
   `Overgrowth/OvergrowthCollision.con` (the trees that have collision), run as
   above; a template's script is found by its name under
   `objects/`.
-- **Meshes**: the static and bundled mesh files (`staticmesh.py`): the finest
-  level of detail, with the colour map its material names.
+- **Meshes**: the static and bundled mesh files (`staticmesh.py`), with the
+  colour map their materials name: a mesh that repeats in every level of detail
+  it has (`legacykinds.py`), the others in their finest. The files say no
+  distances for scenery (2142's scripts do for vehicles), so 3DHeat goes by the
+  size on the screen.
 - **Terrain**: the 3 x 3 cluster of heightmaps the level's `Heightdata.con`
   sets up (the primary one under the play area, the secondary ones round it), coloured by the
   level's colour map tiles (`tools/probe_refractor2_ground.py` checks the

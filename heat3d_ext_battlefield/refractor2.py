@@ -628,14 +628,16 @@ class _Loaded:
     high: np.ndarray
 
 
-def build_refractor2_level(install, name: str, textures: int = 0, budget: int = BUDGET, log=print):
+def build_refractor2_level(install, name: str, textures: int = 0, budget: int = BUDGET, log=print, kinds: bool = False):
     """
     The level's terrain and placed meshes as a `legacylevel.LegacyLevelModel`
     named in the game's own spelling. `textures`: the largest side of the
-    colour maps, in pixels (0: flat colours by kind).
+    colour maps, in pixels (0: flat colours by kind). `kinds`: meshes kept as
+    themselves in the game's own levels of detail (`legacykinds`).
     """
     from types import SimpleNamespace
 
+    from . import legacykinds
     from .frostbitelevel import COLOURS, place
     from .legacylevel import LegacyLevelModel, _choose
     from .refractorcon import placed_geometries
@@ -696,28 +698,21 @@ def build_refractor2_level(install, name: str, textures: int = 0, budget: int = 
         report["copies left out (effects, animated, helpers)"] = skipped
     shims = {n: SimpleNamespace(triangles=v.triangles, mesh=SimpleNamespace(high=v.high, low=v.low))
              for n, v in loaded.items()}
-    chosen = _choose(shims, {n: len(v) for n, v in copies.items()}, budget)
+    own = legacykinds.own_meshes({n: (len(copies[n]), v.triangles) for n, v in loaded.items()
+                                  if legacykinds.may_be_kept(v.part)}, budget) if kinds else {}
+    budget = max(budget - sum(sum(loaded[n].triangles[i:]) for n, i in own.items()), budget // 4) if own else budget
+    chosen = {**_choose({n: v for n, v in shims.items() if n not in own}, {n: len(v) for n, v in copies.items()}, budget),
+              **own}
     looks = _Textures(game, textures) if textures else None
     textured = flat = 0
-    for n, item in sorted(loaded.items()):
-        index = chosen[n]
-        if index < 0:
-            report["left out for the budget"] = report.get("left out for the budget", 0) + 1
-            continue
-        if index:
-            report["coarser LOD for the budget"] = report.get("coarser LOD for the budget", 0) + 1
-        rows = copies[n]
-        try:
-            sections = item.mesh.sections(0, index)
-        except MeshError as exc:
-            log(f"  unread: {exc}")
-            continue
+
+    def pieces(item: _Loaded, index: int, colour) -> list:
+        """What one LOD of a mesh draws, by the colour map (None: flat, in the part's colour)."""
+        nonlocal textured, flat
         positions = item.mesh.positions()
-        colour = np.array(COLOURS.get(item.part, COLOURS["structure:props"]), np.float32)
         bundled = item.mesh.kind == "bundledmesh"
-        flip = np.linalg.det(rows[:, :3, :3]) < 0
         groups: dict = {}
-        for material, used, faces in sections:
+        for material, used, faces in item.mesh.sections(0, index):
             texture, uvs = None, None
             if looks is not None:
                 path, uvset = material.colour_map(bundled)
@@ -729,26 +724,58 @@ def build_refractor2_level(install, name: str, textures: int = 0, budget: int = 
                 else:
                     flat += 1
             groups.setdefault(texture, []).append((positions[used], faces, uvs))
+        out = []
         for texture, members in groups.items():
-            pts = np.concatenate([m[0] for m in members])
             faces, base = [], 0
             for m in members:
                 faces.append(m[1] + base)
                 base += len(m[0])
-            faces = np.concatenate(faces)
+            piece = legacykinds.KindPiece(np.concatenate([m[0] for m in members]), np.concatenate(faces), colour)
+            if texture is not None:
+                piece.texture = f"{item.part} t_{texture.rsplit('/', 1)[-1].rsplit('.', 1)[0]}"
+                piece.uvs = np.concatenate([m[2] for m in members])
+                model.textures[piece.texture] = looks.images[texture]
+            out.append(piece)
+        return out
+
+    for n, item in sorted(loaded.items()):
+        index = chosen[n]
+        if index < 0:
+            report["left out for the budget"] = report.get("left out for the budget", 0) + 1
+            continue
+        if index:
+            report["coarser LOD for the budget"] = report.get("coarser LOD for the budget", 0) + 1
+        rows = copies[n]
+        colour = np.array(COLOURS.get(item.part, COLOURS["structure:props"]), np.float32)
+        try:
+            drawn = pieces(item, index, colour)
+        except MeshError as exc:
+            log(f"  unread: {exc}")
+            continue
+        if n in own:
+            levels = [drawn]
+            for coarser in range(index + 1, len(item.triangles)):
+                try:
+                    levels.append(pieces(item, coarser, colour))
+                except MeshError:
+                    continue
+            levels = [level for level in levels if sum(len(p.faces) for p in level)]
+            if levels:
+                model.kinds.append(legacykinds.LegacyKind(item.path, item.part, levels, rows))
+            continue
+        flip = np.linalg.det(rows[:, :3, :3]) < 0
+        for piece in drawn:
+            pts, faces = piece.points, piece.faces
             world = place(pts, rows)
             k = len(pts)
             all_faces = (faces[None, :, :] + (np.arange(len(rows)) * k)[:, None, None]).reshape(-1, 3)
             if flip.any():
                 mask = np.repeat(flip, len(faces))
                 all_faces[mask] = all_faces[mask][:, ::-1]
-            if texture is None:
+            if piece.texture is None:
                 model.add(item.part, world, all_faces, colour)
                 continue
-            part = f"{item.part} t_{texture.rsplit('/', 1)[-1].rsplit('.', 1)[0]}"
-            model.textures[part] = looks.images[texture]
-            uvs = np.tile(np.concatenate([m[2] for m in members]), (len(rows), 1))
-            model.add(part, world, all_faces, colour, uvs)
+            model.add(piece.texture, world, all_faces, colour, np.tile(piece.uvs, (len(rows), 1)))
     try:
         cluster = read_heights(game, info.name)
     except Refractor2Error as exc:

@@ -135,7 +135,7 @@ def _other(install: Path):
     Battlefield 1942 and Vietnam (`refractor1`), Battlefield 2, 2142 and Heroes
     (`refractor2`), Bad Company 2 (`frostbite15`); None for any other. `game`
     has `levels()`, `title`, `folder` and `untested`; `build(game, name,
-    textures, budget)` returns a `legacylevel.LegacyLevelModel`.
+    textures, budget, kinds)` returns a `legacylevel.LegacyLevelModel`.
     """
     from .frostbite import UnsupportedFrostbite
 
@@ -143,21 +143,28 @@ def _other(install: Path):
         from .refractor1 import Refractor1Install, build_refractor1_level
 
         game = Refractor1Install(install)
-        return game, lambda g, n, t, b: build_refractor1_level(g, n, textures=t, budget=b, log=lambda *_: None)
+        return game, lambda g, n, t, b, k: build_refractor1_level(g, n, textures=t, budget=b, log=lambda *_: None, kinds=k)
     except UnsupportedFrostbite:
         pass
     try:
         from .refractor2 import Refractor2Install, build_refractor2_level
 
         game = Refractor2Install(install)
-        return game, lambda g, n, t, b: build_refractor2_level(g, n, textures=t, budget=b, log=lambda *_: None)
+        return game, lambda g, n, t, b, k: build_refractor2_level(g, n, textures=t, budget=b, log=lambda *_: None, kinds=k)
     except UnsupportedFrostbite:
         pass
     from .frostbite15 import Bc2Install, build_bc2_level, is_bc2_install
 
     if is_bc2_install(install):
-        return Bc2Install(install), lambda g, n, t, b: build_bc2_level(g, n, textures=t, budget=b)
+        return Bc2Install(install), lambda g, n, t, b, k: build_bc2_level(g, n, textures=t, budget=b, kinds=k)
     return None
+
+
+def _kinds(args) -> bool:
+    """Whether meshes are kept as themselves, in the game's own levels of detail: into a `.glb`, unless `--no-lod-steps`."""
+    from . import lodsteps
+
+    return lodsteps.ENABLED and (args.out is None or args.out.suffix.lower() in ("", ".glb"))
 
 
 def _other_levels(found, install: Path) -> int:
@@ -190,7 +197,7 @@ def _other_level(found, install: Path, args) -> int:
         start = time.time()
         print(f"== {name}", flush=True)
         try:
-            model = build(game, name, args.textures, args.detail_budget or BUDGET)
+            model = build(game, name, args.textures, args.detail_budget or BUDGET, _kinds(args))
             if args.out is not None and (len(names) > 1 or args.out.suffix.lower() != ".glb"):
                 out = args.out / f"{model.name}.glb"
             else:
@@ -239,7 +246,8 @@ def _legacy_level(game, install: Path, args) -> int:
         start = time.time()
         print(f"== {name}", flush=True)
         try:
-            model = build_legacy_level(game, name, budget=args.detail_budget or BUDGET, textures=args.textures)
+            model = build_legacy_level(game, name, budget=args.detail_budget or BUDGET, textures=args.textures,
+                                       kinds=_kinds(args))
             if args.out is not None and (len(names) > 1 or args.out.suffix.lower() != ".glb"):
                 out = args.out / f"{model.name}.glb"
             elif args.out is not None:
@@ -630,7 +638,7 @@ def parser() -> argparse.ArgumentParser:
         "--no-lod-steps",
         action="store_true",
         help=(
-            "keep the level as one mesh: without it, Battlefield 6 meshes that repeat are written once in each "
+            "keep the level as one mesh: without it, meshes that repeat are written once in each "
             "of the game's own levels of detail, and the other structures are cut into cells with simplified "
             "shapes for the distance, so 3DHeat's Level detail has steps"
         ),

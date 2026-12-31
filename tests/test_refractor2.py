@@ -32,8 +32,9 @@ BOX_FACES = np.array([[0, 1, 3], [0, 3, 2], [4, 6, 7], [4, 7, 5], [0, 4, 5], [0,
 
 
 def mesh_bytes(kind="staticmesh", version=11, technique="BaseDetail", maps=("base.dds", "detail.dds"),
-               lods=1, alpha=0) -> bytes:
-    """A mesh file of one geom: the box at every LOD, each LOD's material using all of it."""
+               lods=1, alpha=0, thinner=0) -> bytes:
+    """A mesh file of one geom: the box at every LOD, each LOD's material using all of it, or `thinner` triangles
+    fewer than the one before."""
     attributes = [(0, 0, 2, 0), (0, 12, 2, 3), (0, 24, 4, 2), (0, 28, 1, 5), (0, 36, 1, 5 + 256), (255, 0, 17, 0)]
     stride = 44
     vertices = b""
@@ -52,11 +53,11 @@ def mesh_bytes(kind="staticmesh", version=11, technique="BaseDetail", maps=("bas
         out += struct.pack("<I", 1)
         if kind == "staticmesh":
             out += np.eye(4, dtype="<f4").tobytes()
-    for _ in range(lods):
+    for lod in range(lods):
         out += struct.pack("<I", 1) + struct.pack("<I", alpha)
         out += _string(f"{'Static' if kind == 'staticmesh' else 'Bundled'}Mesh.fx") + _string(technique)
         out += struct.pack("<I", len(maps)) + b"".join(_string(m) for m in maps)
-        out += struct.pack("<4I", 0, 0, len(BOX_FACES) * 3, len(BOX)) + struct.pack("<2I", 0, 0)
+        out += struct.pack("<4I", 0, 0, (len(BOX_FACES) - thinner * lod) * 3, len(BOX)) + struct.pack("<2I", 0, 0)
         if version == 11:
             out += struct.pack("<6f", *BOX.min(0), *BOX.max(0))
     return out

@@ -1389,6 +1389,75 @@ def _load_meshes(files: Bc2Files, bases: list[str], lod: int, report: dict) -> d
     return out
 
 
+def _lod_settings(files: Bc2Files, base: str) -> str | None:
+    """The settings partition a mesh's asset names."""
+    part = files.partition(base)
+    named = next((e for e in part.root.walk() if e.name == "LodSettings" and e.ref), None) if part is not None else None
+    return split_ref(named.ref)[0] if named is not None else None
+
+
+def lod_distances(files: Bc2Files, base: str) -> list[float] | None:
+    """
+    Where a mesh's second, third ... level of detail starts, metres: its asset names a settings partition
+    (`LodSettings`, `systems/mesh/objectslodsettings_1` for one), whose `LodDistance<n>` is where level n ends.
+    Levels it switches off (`Lod<n>Enabled` 0) are the last ones: the run ends before them.
+    """
+    path = _lod_settings(files, base)
+    settings = files.partition(path) if path else None
+    if settings is None:
+        return None
+    values: dict[str, float] = {}
+    for e in settings.root.walk():
+        if e.name and e.name.startswith("Lod"):
+            v = e.value.floats() if isinstance(e.value, DbxNumbers) else (e.value,)
+            if len(v) == 1 and isinstance(v[0], (int, float, np.number)):
+                values.setdefault(e.name, float(v[0]))
+    run: list[float] = []
+    for n in range(1, LODS):
+        at = values.get(f"LodDistance{n - 1}", 0.0)
+        if not values.get(f"Lod{n}Enabled", 1.0) or at <= (run[-1] if run else 0.0):
+            break
+        run.append(at)
+    return run or None
+
+
+def _own_kinds(files: Bc2Files, model, chosen: dict, keep: dict, budget: int, report: dict) -> int:
+    """
+    Take the meshes better kept as themselves out of `chosen` (their finest level of detail each) and into
+    `model.kinds`, with every level the game has of them; the triangles left of `budget` for the others.
+    """
+    from . import legacykinds
+    from .frostbitelevel import COLOURS, category
+
+    levels = {b: [subsets] for b, (_l, subsets) in chosen.items()
+              if subsets and legacykinds.may_be_kept(category(b, [s.name for s in subsets]))}
+    for lod in range(1, LODS):
+        # A level of detail is only taken where the one before it was.
+        coarser = _load_meshes(files, [b for b, have in levels.items() if len(have) == lod], lod, {})
+        for base, subsets in coarser.items():
+            if sum(len(s.faces) for s in subsets):
+                levels[base].append(subsets)
+    triangles = {b: [sum(len(s.faces) for s in subsets) for subsets in have] for b, have in levels.items()}
+    own = legacykinds.own_meshes({b: (len(keep[b]), each) for b, each in triangles.items()}, budget)
+    # In two passes over the archives, not one for every mesh.
+    files.partitions(list(own))
+    files.partitions(sorted({path for path in (_lod_settings(files, base) for base in own) if path}))
+    for base, first in sorted(own.items()):
+        part = category(base, [s.name for s in chosen.pop(base)[1]])
+        colour = np.array(COLOURS.get(part, COLOURS["structure:props"]), np.float32)
+        run = lod_distances(files, base)
+        # A level of detail its settings say no distance of is not drawn.
+        last = max(len(run), first) + 1 if run else len(levels[base])
+        drawn = levels[base][first:last]
+        distances, count = legacykinds.fit_distances(run, list(range(first, first + len(drawn))))
+        model.kinds.append(legacykinds.LegacyKind(
+            base, part,
+            [[legacykinds.KindPiece(s.positions, s.faces, colour) for s in subsets if len(s.faces)]
+             for subsets in drawn[:count]],
+            np.array(keep[base]), distances))
+    return max(budget - sum(sum(triangles[b][i:]) for b, i in own.items()), budget // 4) if own else budget
+
+
 def terrain_fields(files: Bc2Files, placed: Bc2Placed | None, report: dict) -> list[Heightfield]:
     """
     The level's heightfields, finest first: the `<terrain>.Heightfield-<n>`
@@ -1426,11 +1495,12 @@ def painted_heightfield(f: Heightfield, points: np.ndarray, flat=None) -> tuple[
     return "ground:terrain", rgb, np.stack([u, v], 1).astype(np.float32)
 
 
-def build_bc2_level(install, name: str, textures: int = 0, budget: int = BUDGET, log=print):
+def build_bc2_level(install, name: str, textures: int = 0, budget: int = BUDGET, log=print, kinds: bool = False):
     """
     A Bad Company 2 level as a `legacylevel.LegacyLevelModel`: its placed
     meshes (flat colours by kind) and its heightfields. Raises
     `UnsupportedFrostbite` saying what is missing when neither can be read.
+    `kinds`: meshes kept as themselves in the game's own levels of detail (`legacykinds`).
     """
     from .frostbitelevel import CINEMATIC, COLOURS, EFFECTS, LIGHTING, category, place
     from .legacylevel import LegacyLevelModel, NOT_SURFACE
@@ -1481,6 +1551,9 @@ def build_bc2_level(install, name: str, textures: int = 0, budget: int = BUDGET,
             base: (0, subsets) for base, subsets in _load_meshes(files, list(keep), 0, report).items()}
         if len(chosen) < len(keep):
             report["meshes without a readable _lod0_data"] = len(keep) - len(chosen)
+
+        if kinds and chosen:
+            budget = _own_kinds(files, model, chosen, keep, budget, report)
 
         def cost(base: str) -> int:
             return sum(len(s.faces) for s in chosen[base][1]) * len(keep[base])

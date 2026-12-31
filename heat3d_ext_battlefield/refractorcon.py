@@ -15,6 +15,7 @@ language: one command a line, `Object.method arguments`, vectors written
     GeometryTemplate.create <type> <name>   a mesh (StandardMesh in Refractor 1,
                                             StaticMesh / BundledMesh in Refractor 2)
     GeometryTemplate.file <file>            the mesh's file (Refractor 1)
+    GeometryTemplate.setLodDistance <n> <m> where its level of detail n starts (Refractor 1)
     Object.create <template>                a placed copy, at
     Object.absolutePosition x/y/z           ... its position and
     Object.rotation y/p/r                   ... yaw, pitch and roll (degrees),
@@ -117,6 +118,8 @@ class GeometryTemplate:
     name: str
     file: str | None = None
     folder: str = ""
+    #: Level of detail -> how far away it starts, metres (`setLodDistance`, Refractor 1).
+    lod_distances: dict[int, float] = field(default_factory=dict)
 
 
 @dataclass
@@ -327,6 +330,11 @@ class Interpreter:
         if low == "geometrytemplate.file" and self._geometry is not None and argv:
             self._geometry.file = argv[0]
             # Terrain and the like keep their other settings too.
+        if low == "geometrytemplate.setloddistance" and self._geometry is not None and len(argv) >= 2:
+            try:
+                self._geometry.lod_distances[int(argv[0])] = float(argv[1])
+            except ValueError:
+                pass
         if low == "object.create":
             if argv:
                 self._object = Placed(argv[0], script=path)

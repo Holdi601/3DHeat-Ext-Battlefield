@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.16.0
+
+- **The older Battlefields draw their scenery the way the games do.** Battlefield V, 4, 3, 1, 2142, 2, 1942,
+  Vietnam and Bad Company 2 come with several versions of most objects, coarser ones for the distance. 3DHeat now
+  uses those instead of simplified ones of its own, and changes from one to the next where the game does.
+- **Extract your maps again to get this.** The program offers it by itself.
+
+### Details
+
+- A mesh placed often, or one with coarser levels of its own, is written once in each of the game's own levels of
+  detail with its copies as placements (`legacykinds`), as Battlefield 6's are since 0.15.0; what stands once in one
+  shape is still melted and gets the simplified steps. `level --no-lod-steps` melts everything as before.
+- How far each level is drawn is the game's: from the lod group the mesh names in Battlefield V, 4, 3 and 1 (most name
+  one that only a shared superbundle holds, read once), from its lod settings in Bad Company 2, from the scripts'
+  `setLodDistance` in Battlefield 1942 and Vietnam. A level that is switched off, has no distance beside others that
+  do, or starts kilometres away is left out. Battlefield 2, 2142 and Heroes say no distances for scenery: 3DHeat goes
+  by the size on the screen.
+- Battlefield 1942 and Vietnam: every level of a StandardMesh file is read, not the first alone.
+- Battlefield 1: the far levels of its houses, drawn by a graph of their own, are drawn in the near ones' colour maps.
+- Levels of these games extracted before are outdated.
+
 ## 0.15.0
 
 - **Battlefield 6 buildings have their real walls.** Many were boxes in one flat colour. Leaves and bushes are cut

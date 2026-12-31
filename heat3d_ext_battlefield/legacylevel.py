@@ -23,7 +23,9 @@ too, for what that mode adds to the map.
 
 Detail
 ------
-Every placed mesh starts at its finest level of detail; while the triangles
+With `kinds` a mesh that stands about often enough is kept as itself, in the
+game's own levels of detail (`legacykinds`), and the rest is melted together:
+every melted mesh starts at its finest level of detail; while the triangles
 of all copies exceed the budget, the mesh whose copies cost most drops one
 level. If the coarsest levels still do not fit, the smallest meshes are left
 out, smallest first. The terrain (`legacyterrain`) is two grids: the play area - the
@@ -588,6 +590,8 @@ class LegacyLevelModel:
     heightfield: tuple | None = None
     #: Part name -> its colour map (8-bit RGB, or RGBA when its alpha cuts it out), for textured parts.
     textures: dict[str, np.ndarray] = field(default_factory=dict)
+    #: The meshes kept as themselves (`legacykinds.LegacyKind`), beside the melted parts.
+    kinds: list = field(default_factory=list)
 
     def add(self, part: str, points: np.ndarray, faces: np.ndarray, colour, uvs: np.ndarray | None = None) -> None:
         self.points.append(points.astype(np.float32))
@@ -634,9 +638,11 @@ class LegacyLevelModel:
 
 
 def build_legacy_level(install: str | Path | LegacyInstall, level: str, budget: int = BUDGET, log=print,
-                       textures: int = 0) -> LegacyLevelModel:
+                       textures: int = 0, kinds: bool = False) -> LegacyLevelModel:
     """The level's placed meshes and terrain. `textures`: the largest side of the surfaces' colour maps, in pixels
-    (0: flat colours by kind); with it the ground takes the game's colour map as one texture where it has one."""
+    (0: flat colours by kind); with it the ground takes the game's colour map as one texture where it has one.
+    `kinds`: meshes kept as themselves in the game's own levels of detail (`legacykinds`), not all melted."""
+    from . import legacykinds
     from .frostbitelevel import place
     from .legacyterrain import chunk_table
 
@@ -666,13 +672,52 @@ def build_legacy_level(install: str | Path | LegacyInstall, level: str, budget: 
         det = np.abs(np.linalg.det(rows[:, :3, :3]))
         keep[n] = rows[det > 1e-6]
         copies[n] = len(keep[n])
-    chosen = _choose(meshes, copies, budget)
+    own: dict[str, int] = {}
+    if kinds:
+        parts = {n: legacy_category(n, [s.material for s in info.mesh.lods[0].sections]) for n, info in meshes.items()}
+        own = legacykinds.own_meshes({n: (copies[n], info.triangles) for n, info in meshes.items()
+                                      if copies[n] and legacykinds.may_be_kept(parts[n])}, budget)
+        budget = max(budget - sum(sum(meshes[n].triangles[i:]) for n, i in own.items()), budget // 4)
+    runs = legacykinds.lod_runs(world, own) if own else {}
+    chosen = {**_choose({n: i for n, i in meshes.items() if n not in own}, copies, budget), **own}
     chunks = chunk_table(game)
     looks = LevelLooks(world, textures) if textures else None
     # The colour of the flat ground, from the terrain's surface maps: for a terrain without a colour map and the
     # backdrop terrain without one of its own.
     ground_colour = looks.ground_colour(root_name) if looks is not None else None
     origins = []
+
+    def pieces(n: str, info: MeshInfo, index: int, sections, part: str, colour) -> list:
+        """What one level of detail of a mesh draws, by the colour map (None: flat, in the part's colour)."""
+        groups: dict = {}
+        far: set = set()
+        for s in sections:
+            section = info.mesh.lods[index].sections[s.index]
+            # A house shell's graph draws each triangle from an array slice of its own (`legacyhouse`).
+            split = looks.house(n, section, s) if looks else None
+            for texture, faces in split or ():
+                groups.setdefault(texture, []).append((replace(s, faces=faces), s.uvs))
+            if split:
+                continue
+            texture, uv = looks.section(n, section, s) if looks else (None, None)
+            groups.setdefault(texture, []).append((s, uv))
+            if looks and looks.far_graph(n, section):
+                far.add(texture)
+        out = []
+        for texture, members in groups.items():
+            faces, base = [], 0
+            for s, _uv in members:
+                faces.append(s.faces + base)
+                base += len(s.positions)
+            piece = legacykinds.KindPiece(np.concatenate([s.positions for s, _uv in members]), np.concatenate(faces), colour)
+            if texture is not None:
+                piece.texture = f"{part} t_{texture.rsplit('/', 1)[-1]}"
+                piece.uvs = np.concatenate([uv for _s, uv in members])
+                model.textures[piece.texture] = looks.images[texture]
+            piece.far = texture in far
+            out.append(piece)
+        return out
+
     for n, info in sorted(meshes.items()):
         if not copies[n]:
             continue
@@ -703,26 +748,24 @@ def build_legacy_level(install: str | Path | LegacyInstall, level: str, budget: 
         colour = np.array(COLOURS.get(part, COLOURS["structure:props"]), np.float32)
         if part == BACKDROP_PART and ground_colour is not None:
             colour = np.array(ground_colour, np.float32)
-        # Sections by the colour map they are drawn with (None: flat, in the part's colour).
-        groups: dict = {}
-        for s in sections:
-            section = info.mesh.lods[index].sections[s.index]
-            # A house shell's graph draws each triangle from an array slice of its own (`legacyhouse`).
-            split = looks.house(n, section, s) if looks else None
-            for texture, faces in split or ():
-                groups.setdefault(texture, []).append((replace(s, faces=faces), s.uvs))
-            if split:
-                continue
-            texture, uv = looks.section(n, section, s) if looks else (None, None)
-            groups.setdefault(texture, []).append((s, uv))
+        if n in own:
+            levels, indices = [pieces(n, info, index, sections, part, colour)], [index]
+            for coarser in range(index + 1, len(info.mesh.lods)):
+                try:
+                    sections = _geometry(world, info, coarser, chunks)
+                except UnsupportedFrostbite:
+                    continue
+                if sections:
+                    levels.append(pieces(n, info, coarser, sections, part, colour))
+                    indices.append(coarser)
+            distances, drawn = legacykinds.fit_distances(runs.get(n), indices)
+            levels = levels[:drawn]
+            legacykinds.match_far(levels)
+            model.kinds.append(legacykinds.LegacyKind(n, part, levels, rows, distances))
+            continue
         flip = np.linalg.det(rows[:, :3, :3]) < 0
-        for texture, members in groups.items():
-            pts = np.concatenate([s.positions for s, _uv in members])
-            faces, base = [], 0
-            for s, _uv in members:
-                faces.append(s.faces + base)
-                base += len(s.positions)
-            faces = np.concatenate(faces)
+        for piece in pieces(n, info, index, sections, part, colour):
+            pts, faces = piece.points, piece.faces
             world_pts = place(pts, rows)
             k = len(pts)
             all_faces = (faces[None, :, :] + (np.arange(len(rows)) * k)[:, None, None]).reshape(-1, 3)
@@ -736,13 +779,10 @@ def build_legacy_level(install: str | Path | LegacyInstall, level: str, budget: 
                 if skirts.any():
                     report["backdrop skirts left out"] = report.get("backdrop skirts left out", 0) + int(skirts.sum())
                     all_faces = all_faces[~skirts]
-            if texture is None:
+            if piece.texture is None:
                 model.add(part, world_pts, all_faces, colour)
                 continue
-            name = f"{part} t_{texture.rsplit('/', 1)[-1]}"
-            model.textures[name] = looks.images[texture]
-            uvs = np.tile(np.concatenate([uv for _s, uv in members]), (len(rows), 1))
-            model.add(name, world_pts, all_faces, colour, uvs)
+            model.add(piece.texture, world_pts, all_faces, colour, np.tile(piece.uvs, (len(rows), 1)))
     play = play_rect(np.concatenate(origins), MARGIN) if origins else None
     ground = terrain(game, level, play, report, textured=bool(textures), flat_colour=ground_colour)
     if ground is not None:
@@ -767,7 +807,7 @@ def build_legacy_level(install: str | Path | LegacyInstall, level: str, budget: 
         area = square if area is None else (min(area[0], square[0]), min(area[1], square[1]),
                                             max(area[2], square[2]), max(area[3], square[3]))
     if area is not None:
-        dropped = model.keep_within(reach_rect(area))
+        dropped = model.keep_within(reach_rect(area)) + legacykinds.keep_kinds_within(model.kinds, reach_rect(area))
         if dropped:
             report["triangles beyond reach of the play area"] = dropped
     if looks is not None:
@@ -829,8 +869,9 @@ def write_legacy_level(model: LegacyLevelModel, out: str | Path, game: str) -> P
         repeat=textured,
         extras={"game": game, "level": model.name, "source": "heat3d-battlefield-maps"},
     )
-    from . import lodsteps
+    from . import legacykinds, lodsteps
 
+    legacykinds.write(path, model, model.name)
     lodsteps.add(path)
     return path
 
@@ -886,6 +927,11 @@ class LevelLooks:
         mats = self._materials[mesh]
         k = section.material_index
         return mats[k] if 0 <= k < len(mats) else None
+
+    def far_graph(self, mesh: str, section) -> bool:
+        """Whether a section is drawn by a house graph made for the far levels of detail (`legacykinds`)."""
+        mat = self._material(mesh, section)
+        return mat is not None and "presetlod" in (mat.shader or "").rsplit("/", 1)[-1].lower()
 
     def _array(self, name: str) -> list | None:
         from .legacytexture import texture_array

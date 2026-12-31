@@ -54,18 +54,24 @@ def test_battlefield_6_levels_from_before_the_palette_buildings_are_outdated():
     by_key = {g.key: g for g in SPEC.games}
     assert tuple(int(v) for v in by_key["bf6"].output_version.split(".")) >= (0, 13, 2)
     assert tuple(int(v) for v in BF6_LEVELS_OUTPUT_VERSION.split(".")) <= tuple(int(v) for v in SPEC.version.split("."))
-    assert by_key["bf4"].output_version == LEVELS_OUTPUT_VERSION == "0.13.0"
+    assert by_key["bf4"].output_version == LEVELS_OUTPUT_VERSION
 
 
 def test_levels_from_before_the_shader_drawn_buildings_are_outdated():
     # 0.13.4 coloured Battlefield 6's palette buildings by their shader and drew Battlefield V's house shells from
-    # their texture arrays: those two games' levels from 0.13.3 or before are outdated, the others' are not.
+    # their texture arrays: those two games' levels from 0.13.3 or before are outdated.
     by_key = {g.key: g for g in SPEC.games}
     version = tuple(int(v) for v in SPEC.version.split("."))
     for key, value in (("bf6", BF6_LEVELS_OUTPUT_VERSION), ("bfv", BFV_LEVELS_OUTPUT_VERSION)):
         assert by_key[key].output_version == value
         assert (0, 13, 4) <= tuple(int(v) for v in value.split(".")) <= version
-    assert by_key["bf1"].output_version == by_key["bf4"].output_version == "0.13.0"
+
+
+def test_older_games_levels_from_before_their_own_levels_of_detail_are_outdated():
+    # 0.16.0 wrote the meshes of every game but Battlefield 6 (0.15.0) in the game's own levels of detail.
+    for g in SPEC.games:
+        least = (0, 15, 0) if g.key == "bf6" else (0, 16, 0)
+        assert least <= tuple(int(v) for v in g.output_version.split(".")) <= tuple(int(v) for v in SPEC.version.split("."))
 
 
 def test_bc2_levels_from_before_the_textured_ground_are_outdated():

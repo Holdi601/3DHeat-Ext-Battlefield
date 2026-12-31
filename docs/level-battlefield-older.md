@@ -83,9 +83,20 @@ applied. Expansion levels of Battlefield 4 keep their bundles whole in the
   partition but in the group's collision resource, a Havok packfile; its
   static compound shape has a record per copy or per physics part
   (`legacyhavok.py`).
-- **Meshes**: the MeshSet layout of each game (`legacymesh.py`); the costliest
-  meshes drop to coarser levels of detail until the budget holds, and if even
-  the coarsest do not fit, the smallest meshes are left out.
+- **Meshes**: the MeshSet layout of each game (`legacymesh.py`). A mesh that is
+  placed often, or that has coarser levels of its own, is written once in every
+  level of detail the game has of it, with its copies as placements
+  (`legacykinds.py`); the others are melted together, the costliest dropping to
+  coarser levels of detail until the budget holds, and if even the coarsest do
+  not fit, the smallest are left out.
+- **How far a level of detail is drawn**: the mesh's asset names a
+  `MeshLodGroup` whose `Lod1Distance` to `Lod6Distance` are the metres at which
+  the second level and the ones after it start. Most meshes name the group
+  `lodgroups/world`, which no level's own bundles hold: it is looked up in the
+  shared superbundles, once a run. A distance of kilometres means never.
+- **Battlefield 1's far houses** are drawn by a graph of their own (one plain
+  brick tinted by a picture of the whole wall, which is not read); here they are
+  drawn in the colour maps of the near ones.
 - **Terrain**: the streaming tree's quadtree of height pages
   (`legacyterrain.py`); every page is checked against its neighbours and its
   parent before it is used.
@@ -186,6 +197,10 @@ heat3d-battlefield-maps level all --game "<the Bad Company 2 folder>" -o levels/
   only in the level's compiled shaders, and past the position a vertex's
   layout belongs to its shader, so texture coordinates cannot be found
   reliably.
+- Meshes that repeat are written in the game's own levels of detail
+  (`_lod0_data` to `_lod3_data`), drawn as far as the settings partition their
+  asset names says: `LodDistance0` is where the first one ends;
+  `Lod<n>Enabled` switches one off.
 - Expect 10 to 40 seconds and 100 to 220 MB a level (4 to 7 million triangles).
 
 How it is read (`frostbite15.py`): a level folder sits in

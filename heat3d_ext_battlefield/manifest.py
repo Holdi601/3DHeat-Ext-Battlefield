@@ -212,6 +212,15 @@ class ManifestInstall(LegacyInstall):
             self._bundle_cache[h] = parse_bundle(self._read(word, offset, size), name.lower())
         return self._bundle_cache[h]
 
+    def bundles_by_size(self):
+        """Each bundle's entries, the largest bundle first, as a call that reads them (not kept)."""
+        def entries(first: int) -> list[LegacyEntry]:
+            word, offset, size, _zero = (int(v) for v in self.files[first])
+            return parse_bundle(self._read(word, offset, size), "shared")
+
+        for first in sorted((f for f, _count in self.bundles.values()), key=lambda f: -int(self.files[f][2])):
+            yield lambda first=first: entries(first)
+
     # -- levels --------------------------------------------------------------
 
     def level_tocs(self) -> dict[str, list[Path]]:
