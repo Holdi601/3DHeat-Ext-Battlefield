@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.14.1 (unreleased)
+
+- A very large level no longer runs out of memory while it is built. The test level (a whole city, the one its
+  portal levels are cut from) took more than 24 GB and was stopped. Now:
+  - decal batches that use the same maps share one array, and the maps stay bytes until they are drawn;
+  - a level's triangle indices are kept as u32, as the file stores them, not int64;
+  - a level is fitted to 1.5 GiB of geometry (was 3.5 GiB). The levels checked all stay under 1.4 GB, so only
+    the largest steps to coarser levels of detail.
+  Same pictures and same files for every other level.
+
 ## 0.14.0 (unreleased)
 
 - Detail steps: every level written (all games) has its structures cut into cells of the map, each a placed kind

@@ -528,12 +528,50 @@ class TestDecals:
         drawn = frostbitelevel._decal_layers(None, None, decals)
 
         # The line: white paint times its multiply map, shaped by its opacity map.
-        assert np.allclose(drawn[0].colour, 200 / 255 * np.asarray(frostbitelevel.DECAL_WHITE))
-        assert np.allclose(drawn[0].opacity, 1.0)
+        assert np.allclose(drawn[0].colour / 255, 200 / 255 * np.asarray(frostbitelevel.DECAL_WHITE), atol=1 / 255)
+        assert np.allclose(drawn[0].opacity / 255, 1.0)
         # The track: its material's paint, shaped by its opacity map.
-        assert drawn[1].flat == (0.6, 0.5, 0.4) and np.allclose(drawn[1].opacity, 128 / 255)
+        assert drawn[1].flat == (0.6, 0.5, 0.4) and np.allclose(drawn[1].opacity / 255, 128 / 255)
         # An opacity map with no paint to draw is left out.
         assert drawn[2] is None
+
+    def test_batches_on_the_same_maps_share_their_arrays(self, monkeypatch):
+        # A big city has tens of thousands of decal batches over a few hundred maps: one array per batch took a
+        # level past 8 GB. Batches that draw with the same maps hold the same arrays.
+        from heat3d_ext_battlefield import frostbitelevel
+        from heat3d_ext_battlefield.frostbitedecals import Batch, Decals, VERTEX
+
+        images = {
+            "x/afb_line_mult": np.full((4, 4, 3), 200, np.uint8),
+            "x/t_line_op": np.full((4, 4, 3), 255, np.uint8),
+            "x/t_tracks_op": np.full((4, 4, 3), 128, np.uint8),
+        }
+        monkeypatch.setattr(frostbitelevel, "_image", lambda level, links, name, largest: images[name])
+        n = 50
+        lines = [Batch(3 * i, 1, 1.0, ["x/afb_line_mult", "x/t_line_op"]) for i in range(n)]
+        tracks = [Batch(3 * (n + i), 1, 1.0, ["x/t_tracks_op"], {b"\x60\x7e": (0.6, 0.5, 0.4)}) for i in range(n)]
+        decals = Decals(np.zeros(3 * 2 * n, dtype=VERTEX), lines + tracks)
+
+        drawn = frostbitelevel._decal_layers(None, None, decals)
+
+        assert len({id(layer.colour) for layer in drawn[:n]}) == 1
+        assert len({id(layer.opacity) for layer in drawn[:n]}) == 1
+        assert len({id(layer.opacity) for layer in drawn[n:]}) == 1
+        assert np.allclose(drawn[0].colour / 255, 200 / 255 * np.asarray(frostbitelevel.DECAL_WHITE), atol=1 / 255)
+        assert np.allclose(drawn[-1].opacity / 255, 128 / 255)
+        # Kept as bytes: a quarter of the memory of floats.
+        assert drawn[0].colour.dtype == np.uint8 and drawn[-1].opacity.dtype == np.uint8
+
+    def test_a_map_kept_as_bytes_bakes_like_floats(self):
+        from heat3d_ext_battlefield.frostbitedecals import Layer, bake, read_decals
+
+        decals = read_decals(_decal_res(b"T" * 16), {})
+        base = np.zeros((16, 16, 3), dtype=np.float32)
+        colour = np.full((4, 4, 3), 153, np.uint8)
+        opacity = np.full((4, 4), 102, np.uint8)
+        as_bytes = bake(decals, [Layer(colour, None, opacity, True, 10.0), None], base, (0.0, 0.0), 1.0)
+        as_floats = bake(decals, [Layer(colour / 255.0, None, opacity / 255.0, True, 10.0), None], base, (0.0, 0.0), 1.0)
+        assert as_bytes.any() and np.allclose(as_bytes, as_floats, atol=1e-6)
 
     def test_a_decal_is_composited_by_its_alpha(self):
         from heat3d_ext_battlefield.frostbitedecals import Layer, bake, read_decals

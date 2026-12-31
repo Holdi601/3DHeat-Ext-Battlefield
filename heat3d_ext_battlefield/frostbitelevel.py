@@ -651,7 +651,8 @@ class Piece:
     tinted: bool = False
 
     def add(self, points: np.ndarray, faces: np.ndarray, uvs: np.ndarray | None = None, colours=None) -> None:
-        self.faces.append(faces + self.count)
+        # u32, as the file stores them: int64 indices doubled a big city's memory (mp_granite past 8 GB).
+        self.faces.append((faces + self.count).astype(np.uint32))
         self.points.append(points.astype(np.float32))
         if self.texture is not None:
             self.uvs.append(uvs.astype(np.float32))
@@ -1830,7 +1831,11 @@ def _backdrop_colour(level, links, backdrop_uv, ground, square):
 #: fitted to `GLB_TARGET`, of which `GLB_RESERVE` is kept for what is not a
 #: placed mesh's geometry: the images, the heightfield and the navigation mesh.
 GLB_LIMIT = 2**32 - 1
-GLB_TARGET = 7 * 2**29  # 3.5 GiB
+#: 1.5 GiB: the level is held in memory two to three times over while it is
+#: built, and at 3.5 GiB the whole of mp_granite (the city its eight portal
+#: levels are cut from) took more than 8 GB. Every other level checked stays
+#: under 1.4 GB, so only that one now steps to coarser levels of detail.
+GLB_TARGET = 3 * 2**29  # 1.5 GiB
 GLB_RESERVE = 2**29
 #: Kept free under the limit for what the estimate leaves out (the JSON).
 GLB_MARGIN = 2**26
@@ -1929,18 +1934,32 @@ GROUND_TILE = 4096
 
 
 def _decal_layers(level, links, decals, largest: int = 512):
-    """What each decal batch draws with: its colour map and opacity, decoded."""
+    """
+    What each decal batch draws with: its colour map and opacity, decoded.
+
+    Batches that use the same map share one array, and so do the shapes made from
+    it (an opacity channel, a painted multiply map, a mask's strength): a big city
+    has tens of thousands of batches over a few hundred maps, and one array per
+    batch took mp_granite past 8 GB. The maps stay bytes (0-255, a quarter of
+    floats: mp_granite holds over a thousand of them); `bake` scales what it samples.
+    """
     from .frostbitedecals import MASK_PAINT, Layer
 
     cache: dict[str, np.ndarray | None] = {}
+    made: dict[tuple, np.ndarray] = {}
 
     def image(name):
         if name not in cache:
             try:
-                cache[name] = _image(level, links, name, largest).astype(np.float32) / 255.0
+                cache[name] = np.ascontiguousarray(_image(level, links, name, largest), dtype=np.uint8)
             except UnsupportedFrostbite:
                 cache[name] = None
         return cache[name]
+
+    def shape(key, build):
+        if key not in made:
+            made[key] = np.ascontiguousarray(build())
+        return made[key]
 
     v = decals.vertices
     layers = []
@@ -1953,27 +1972,28 @@ def _decal_layers(level, links, decals, largest: int = 512):
         colour = image(colour_name) if colour_name else None
         opacity = image(opacity_name) if opacity_name else None
         mult = image(mult_name) if mult_name else None
+        alpha = None if opacity is None else shape(("op", opacity_name), lambda: opacity[:, :, 0])
         paint = batch.paint
         if colour is not None:
-            layers.append(Layer(colour, None, None if opacity is None else opacity[:, :, 0], world, batch.tiling))
+            layers.append(Layer(colour, None, alpha, world, batch.tiling))
         elif mult is not None and opacity is not None:
             # A runway's worn white line: the line is the opacity map, its
             # wear the multiply map over the paint.
-            layers.append(
-                Layer(mult[:, :, :3] * np.asarray(paint or DECAL_WHITE, np.float32), None, opacity[:, :, 0], world, batch.tiling)
-            )
+            tint = tuple(paint or DECAL_WHITE)
+            worn = shape(("mult", mult_name, tint), lambda: np.clip(mult[:, :, :3] * np.asarray(tint, np.float32) + 0.5, 0, 255).astype(np.uint8))
+            layers.append(Layer(worn, None, alpha, world, batch.tiling))
         elif mask_name and image(mask_name) is not None:
             fallback, strength = next(
                 (c, k) for pattern, c, k in MASK_PAINT if pattern.search(mask_name.rsplit("/", 1)[-1])
             )
             layers.append(
-                Layer(None, paint or fallback, image(mask_name).max(axis=2) * strength, world, batch.tiling)
+                Layer(None, paint or fallback, shape(("mask", mask_name, strength), lambda: np.clip(image(mask_name).max(axis=2) * strength + 0.5, 0, 255).astype(np.uint8)), world, batch.tiling)
                 if strength
                 else None
             )
         elif opacity is not None and paint is not None:
             # A tyre track: paint in the material's colour, shaped by the opacity map.
-            layers.append(Layer(None, paint, opacity[:, :, 0], world, batch.tiling))
+            layers.append(Layer(None, paint, alpha, world, batch.tiling))
         else:
             layers.append(None)
     return layers

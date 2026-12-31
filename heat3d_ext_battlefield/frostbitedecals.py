@@ -205,6 +205,11 @@ class Layer:
     tiling: float
 
 
+def _unit(a: np.ndarray) -> np.ndarray:
+    """A layer's map as 0..1: maps are kept as bytes (0..255) to save memory, older callers pass floats."""
+    return a.astype(np.float32) / 255.0 if a.dtype == np.uint8 else a
+
+
 def bake(
     decals: Decals,
     layers: list[Layer | None],
@@ -258,10 +263,10 @@ def bake(
             u, vv, alpha = u[m] % 1.0, vv[m] % 1.0, np.clip(np.broadcast_to(alpha, m.shape)[m], 0, 1)
             if layer.opacity is not None:
                 oh, ow = layer.opacity.shape
-                alpha = alpha * layer.opacity[(vv * oh).astype(int).clip(0, oh - 1), (u * ow).astype(int).clip(0, ow - 1)]
+                alpha = alpha * _unit(layer.opacity[(vv * oh).astype(int).clip(0, oh - 1), (u * ow).astype(int).clip(0, ow - 1)])
             if layer.colour is not None:
                 ch, cw = layer.colour.shape[:2]
-                colour = layer.colour[(vv * ch).astype(int).clip(0, ch - 1), (u * cw).astype(int).clip(0, cw - 1)]
+                colour = _unit(layer.colour[(vv * ch).astype(int).clip(0, ch - 1), (u * cw).astype(int).clip(0, cw - 1)])
             else:
                 colour = np.broadcast_to(np.array(layer.flat), (len(u), 3))
             target = out[r0 : r1 + 1, c0 : c1 + 1]
