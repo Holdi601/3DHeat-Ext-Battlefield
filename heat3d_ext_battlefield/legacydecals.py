@@ -84,6 +84,10 @@ def read_decals(res: bytes, generation: str, name: str = "decals") -> tuple[Deca
         vertices = _vertices(raw[low:high], *form)
         if len(here) != 3 * triangles or (len(here) and (here.min() < 0 or here.max() >= len(vertices))):
             raise UnsupportedFrostbite(f"{name}: a mark's triangles name vertices of another")
+        here = here.reshape(-1, 3)
+        # A few marks have triangles at no place (Battlefield V's roads of stone in Provence).
+        here = here[(np.isfinite(vertices["x"][here]) & np.isfinite(vertices["z"][here])).all(axis=1)].ravel()
+        triangles = len(here) // 3
         out.append(vertices[here])
         batches.append(Batch(total, triangles, 1.0))
         graphs.append(graph)

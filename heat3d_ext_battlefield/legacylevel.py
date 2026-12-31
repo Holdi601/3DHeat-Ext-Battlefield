@@ -487,7 +487,7 @@ def _laid_ground(install, level: str, files, heights, x0, z0, spacing, flat_colo
     Battlefield 4 has both, its map tints the layers), with the roads and marks on it. None and the reason when the
     files hold neither."""
     from . import legacyground
-    from .legacyterrain import read_colormap, tinted
+    from .legacyterrain import is_tint, read_colormap, tinted, without_paints
 
     try:
         ground = legacyground.Ground(install, level, files) if files is not None else None
@@ -504,7 +504,11 @@ def _laid_ground(install, level: str, files, heights, x0, z0, spacing, flat_colo
     except (UnsupportedFrostbite, ValueError, IndexError):
         colour_map = None
     said = []
-    if install.generation == "bf4" and colour_map is not None:
+    tint = colour_map is not None and install.generation == "bf4"
+    if colour_map is not None and layers is not None and install.generation in ("bf1", "bfv"):
+        colour_map = without_paints(colour_map, layers)
+        tint = is_tint(colour_map[0])
+    if tint:
         picture = tinted(layers or baked_colour_map(heights, x0, z0, spacing, flat_colour), colour_map)
         said += (["layers"] if layers else []) + ["colour map"]
     elif colour_map is not None:

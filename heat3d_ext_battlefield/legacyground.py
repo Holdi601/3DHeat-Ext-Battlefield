@@ -43,6 +43,8 @@ STEEP = (0.5, 0.9)
 #: inside the shader how much. Drawn at `SCATTERED` of their mask.
 SCATTER = re.compile(r"soot|burnt|ashes|footprint|tracks")
 SCATTERED = 0.5
+#: The share of the terrain from which the lowest layer with a colour is taken for the ground under everything.
+BASE_SHARE = 0.3
 #: Texels a side of the ground picture at most, and rows painted at a time.
 LARGEST = 4096
 STRIP = 512
@@ -263,6 +265,11 @@ class Ground:
         """The layers over `under`; without layers `under` itself. `heights`: (grid, x0, z0, spacing), for the slopes."""
         if not self.layered:
             return under
+        # Where only layers without a colour lie the game has left out the ones below: the ground is the lowest layer's.
+        base = min(k for k in self.colours if k in self.masks.tiles)
+        side = (self.square[2] - self.square[0]) / 64
+        if np.nan_to_num(self.masks.raster(base, self.square[:2], side, (64, 64))).mean() >= BASE_SHARE:
+            under = (np.full_like(under[0], np.round(np.array(self.colours[base]) * 255)), *under[1:])
         steep = steepness(*heights) if self.cliffs and heights is not None else None
         return paint_layers(self.masks, self.colours, under, self.square, scattered=self.scattered,
                             cliffs=self.cliffs, steep=steep)

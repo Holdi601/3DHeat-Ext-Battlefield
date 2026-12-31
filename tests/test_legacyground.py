@@ -253,3 +253,19 @@ def test_the_layers_fill_an_unpainted_edge_in_the_colour_maps_shade():
     assert (legacyterrain._filling(layers, covered, np.array([60.0, 80.0, 100.0])) == [60, 80, 100]).all()
     # A map that paints little says nothing about the rest.
     assert (legacyterrain._filling(layers, ~covered, np.array([60.0, 80.0, 100.0])) == 100).all()
+
+
+def test_paints_inside_a_picture_from_the_air_give_way_to_the_layers():
+    rgb = np.zeros((256, 256, 3), np.uint8) + np.array([110, 120, 70], np.uint8)
+    rgb[112:144, 112:144] = (0, 255, 0)
+    layers = (np.full((8, 8, 3), 90, np.uint8), 16.0, 16.0, 32.0)
+    out = legacyterrain.without_paints((rgb, 0.0, 0.0, 1.0), layers)[0]
+    assert out[128, 128].tolist() == [90, 90, 90] and out[10, 10].tolist() == [110, 120, 70]
+    assert (out[..., 1] < 200).all()
+
+
+def test_a_colour_map_with_much_grey_is_a_tint():
+    rgb = np.zeros((64, 64, 3), np.uint8) + np.array([110, 120, 70], np.uint8)
+    assert not legacyterrain.is_tint(rgb)
+    rgb[:32] = 177
+    assert legacyterrain.is_tint(rgb)

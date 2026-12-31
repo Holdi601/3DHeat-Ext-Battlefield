@@ -779,10 +779,11 @@ def _colour_agrees(pages: dict, key) -> bool:
             continue
         lo, hi = (a, other.astype(np.float32)) if dx + dz > 0 else (other.astype(np.float32), a)
         if dx:
-            edge = np.abs(lo[b : b + n, n : n + b] - hi[b : b + n, 0:b]).mean()
+            mine, theirs = lo[b : b + n, n : n + b], hi[b : b + n, 0:b]
         else:
-            edge = np.abs(lo[n : n + b, b : b + n] - hi[0:b, b : b + n]).mean()
-        if edge <= SEAM_AGREES:
+            mine, theirs = lo[n : n + b, b : b + n], hi[0:b, b : b + n]
+        # Two black edges say nothing: other bytes read as a page have them too.
+        if np.abs(mine - theirs).mean() <= SEAM_AGREES and mine.max() > BLACK:
             return True
     h = n // 2
 
@@ -920,9 +921,51 @@ def _resized(picture, x0: float, z0: float, spacing: float, n: int) -> np.ndarra
     return rgb[np.ix_(rows, cols)]
 
 
+#: The share of a colour map that is pure grey from which it is a tint over the layers and not the ground's colour: a
+#: photograph from the air has next to none (0 to 0.3 %), Battlefield V's Crete has 22 % and paints on it.
+GREY_SHARE = 0.1
+#: Texels a side of the blocks in which paints are looked for, and the share of a block they must be.
+PAINT_BLOCK, PAINT_SHARE = 16, 0.015
+
+
+def is_tint(rgb: np.ndarray) -> bool:
+    """Whether a colour map of Battlefield 1 or V is a tint over the layers, as Battlefield 4's are (`GREY_SHARE`)."""
+    step = max(1, max(rgb.shape[:2]) // 1024)
+    t = rgb[::step, ::step].astype(np.int16)
+    grey = (t.max(2) - t.min(2) <= 3) & (t.max(2) > BLACK)
+    return bool(grey.mean() >= GREY_SHARE)
+
+
+def without_paints(colour_map, layers):
+    """
+    A colour map with the ground's layers where it holds a map of paints: in some levels of Battlefield 1 and V the
+    picture from the air stops at the play area, and inside it the same texels say which paint lies where.
+    """
+    from PIL import Image
+
+    rgb, x0, z0, spacing = colour_map
+    n, b = rgb.shape[0], PAINT_BLOCK
+    if n % b:
+        return colour_map
+    paints = mask_colours(rgb.astype(np.int16)).reshape(n // b, b, n // b, b).mean((1, 3)) >= PAINT_SHARE
+    if not paints.any():
+        return colour_map
+    # Three blocks more on every side, then a soft edge.
+    wide = np.pad(paints, 3)
+    wide = np.max([np.roll(wide, (dz, dx), (0, 1)) for dz in range(-3, 4) for dx in range(-3, 4)], axis=0)[3:-3, 3:-3]
+    much = np.asarray(Image.fromarray(wide.astype(np.uint8) * 255).resize((n, n), Image.BILINEAR))
+    out = rgb.copy()
+    lower = _resized(layers, x0 + spacing / 2, z0 + spacing / 2, spacing, n)
+    for top in range(0, n, 512):
+        share = much[top : top + 512, :, None].astype(np.float32) / 255
+        part = rgb[top : top + 512] + (lower[top : top + 512].astype(np.float32) - rgb[top : top + 512]) * share
+        out[top : top + 512] = np.round(part)
+    return out, x0, z0, spacing
+
+
 def tinted(picture, tint):
-    """A ground picture (texel (r, c) at x0 + c x spacing) multiplied by a Battlefield 4 colour map, at the finer of
-    the two's steps. The game multiplies light, not the stored values, which are its root."""
+    """A ground picture (texel (r, c) at x0 + c x spacing) multiplied by a colour map that is a tint (Battlefield 4's),
+    at the finer of the two's steps. The game multiplies light, not the stored values, which are its root."""
     scale = (np.arange(256, dtype=np.float32) / NEUTRAL) ** (1 / 2.2)
     rgb, x0, z0, spacing = picture
     by, bx, bz, bs = tint
