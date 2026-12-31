@@ -114,14 +114,15 @@ much. 3DHeat lays them over each other the same way, in one picture:
 - **Which maps a layer has** is in the level's compiled shader database: the
   terrain has one shader for each mix of layers, named for them, and the
   database lists the maps each samples (`shaderdb.py`, `legacyground.py`). A
-  layer is drawn in the mean colour of its colour maps.
+  layer is drawn in the mean colour of its colour maps. Where a map keeps
+  something else in its channels, only its lightness is used, in the usual
+  colour of what it is named for.
 - **Where each layer lies** is in the terrain's streaming tree and its chunks
   (`legacymasks.py`). Every mask page's edge is checked against its
   neighbour's; when they do not fit, the masks are not used.
 - **The colour map**, where a level has one, is the ground's colour in
-  Battlefield 3 and most levels of Battlefield 1 and V, and a tint over the
-  layers in Battlefield 4 and the others (told by how much of it is plain
-  grey). Where it is unpainted, or holds paints instead of colours as it does
+  most levels of Battlefield 3, 1 and V, and a tint over the layers in
+  Battlefield 4 and the others (told by how much of it is plain grey). Where it is unpainted, or holds paints instead of colours as it does
   in the play area of a few levels, the layers show.
 - **Roads, tracks and marks** are triangles laid on the ground, each with a
   shader graph that names its maps (`legacydecals.py`).

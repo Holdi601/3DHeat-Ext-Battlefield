@@ -191,7 +191,7 @@ def test_the_baked_ground_is_drawn_whole_through_its_texture(monkeypatch):
     # The viewer draws untextured ground white: every triangle of a terrain without a colour map must be painted.
     heights = _heightfield()
     monkeypatch.setattr(legacyterrain, "read_heightfield", lambda *a, **k: (heights, -100.0, 50.0, 2.0))
-    monkeypatch.setattr(legacyterrain, "read_colormap", lambda *a, **k: None)
+    monkeypatch.setattr(legacyterrain, "ground_map", lambda *a, **k: None)
     report = {}
     points, faces, _colours, _hf, painted = legacylevel.terrain(None, "test level", None, report, textured=True,
                                                                 flat_colour=(0.3, 0.4, 0.2))

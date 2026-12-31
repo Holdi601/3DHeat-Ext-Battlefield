@@ -30,8 +30,11 @@
 - Battlefield 1: the far levels of its houses, drawn by a graph of their own, are drawn in the near ones' colour maps.
 - Battlefield 3, 4, 1 and V: the ground is mixed from its surface layers by their painted masks (`legacymasks`), each
   layer in the mean colour of the maps its shader graph samples (`shaderdb`, `legacyground`), under the game's colour
-  map where the level has one, with the terrain's roads and marks laid on it (`legacydecals`). Battlefield 4's colour
+  map where the level has one, with the terrain's roads and marks laid on it (`legacydecals`). A layer's map that keeps
+  something else in its channels gives its lightness, in the colour of what it is named for. Battlefield 4's colour
   map is read (BC1, a tint over the layers); it was taken for a black one.
+  Some levels' maps of the other three are such tints too (`ground_map`): of Battlefield 3 those of the later packs, whose
+  ground was plain grey.
 - What lies where the other levels keep the ground's colours is not taken for colours when it is black or a map of
   paints, a channel each (`is_ground_colour`).
 - Bad Company 2: the terrain's material map gives each spot its surface, and the water surfaces are read

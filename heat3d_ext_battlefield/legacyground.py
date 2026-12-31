@@ -28,9 +28,12 @@ from .frostbite import UnsupportedFrostbite
 MIX = re.compile(r"__((?:\d+m[a-z]*_)*\d+m[a-z]*)__(2d|3d)(?:__d)?__\d+$")
 #: A colour map's name; one level pack ends its own with the level's.
 COLOUR_MAP = re.compile(r"_(d|cs|c|ca|cu|color)(_xp\d+_\d+|_\d+|_skipmipconsole)*$")
+#: Paved ground: grey, whatever its colour map keeps in blue.
+PAVED = re.compile(r"asphalt|tarmac|concrete")
 #: The colours of layers that have no colour map, by what their other maps are named for, the first that fits: the
 #: means of these games' own colour maps of such ground.
-NAMED = ((re.compile(r"snow|_ice_|arctic"), (0.82, 0.81, 0.80)),
+NAMED = ((PAVED, (0.46, 0.46, 0.45)),
+         (re.compile(r"snow|_ice_|arctic"), (0.82, 0.81, 0.80)),
          (re.compile(r"grass|meadow|crop|moss"), (0.36, 0.37, 0.20)),
          (re.compile(r"oceanfloor|seabed"), (0.42, 0.40, 0.33)),
          (re.compile(r"cliff|rock|stone"), (0.41, 0.40, 0.39)),
@@ -76,15 +79,31 @@ def terrain_mixes(names, database, kind: str) -> list[tuple[frozenset[int], list
     return out
 
 
-def mean_colour(image: np.ndarray) -> np.ndarray:
+def is_packed(colour) -> bool:
     """
-    A colour map's mean (0..1). Some keep a height or gloss in blue and the ground's lightness in the other two
-    (asphalt 132, 104, 17; snow 174, 161, 38; asphalt 92, 87, 234): those give a grey.
+    Whether a colour map's mean (0..1) is no ground's colour: the map keeps something else in its channels. Some have
+    a height or gloss in blue (asphalt 132, 104, 17; snow 174, 161, 38; asphalt 92, 87, 234), others in green or red
+    (cliff 66, 145, 53; sand 160, 126, 169; a distant desert 140, 103, 104 or 136, 109, 97; a mountain 113, 128, 127).
     """
-    r, g, b = image.reshape(-1, 3).mean(axis=0) / 255.0
-    if b < 0.3 * min(r, g) or b > 1.8 * max(r, g):
-        r = g = b = (r + g) / 2
-    return np.array([r, g, b])
+    r, g, b = colour
+    return bool(b < 0.3 * min(r, g) or b > 1.8 * max(r, g)  # blue missing, or nothing but blue
+                or g > 1.25 * r  # greener than any meadow
+                or (b >= g and r > 1.15 * g) or (r > 1.24 * g and g - b < 0.5 * (r - g))  # purple, pink
+                or (b > 0.95 * g and g > 1.1 * r))  # teal
+
+
+def mean_colour(image: np.ndarray, maps=()) -> tuple[np.ndarray, bool]:
+    """
+    A colour map's mean (0..1), and whether it is one. A packed map's (`is_packed`, and any asphalt's in a colour: 135,
+    132, 67) gives its lightness in the colour of what `maps` are named for, else grey.
+    """
+    mean = image.reshape(-1, 3).mean(axis=0) / 255.0
+    paved = any(PAVED.search(t.rsplit("/", 1)[-1].lower()) for t in maps)
+    if not is_packed(mean) and not (paved and mean.max() - mean.min() > 0.25 * mean.max()):
+        return mean, True
+    named = named_colour(maps)
+    hue = np.array(named) if named is not None else np.ones(3)
+    return np.clip(hue * (mean[0] + mean[1]) / (hue[0] + hue[1]), 0, 1), False
 
 
 def scattered_layers(names, database) -> set[int]:
@@ -122,20 +141,24 @@ def steepness(heights, x0: float, z0: float, spacing: float):
 
 def layer_colours(names, database, image) -> dict[int, tuple[float, float, float]]:
     """Each layer's mean colour (0..1), from its colour maps as seen from afar, else near by. `image(name)` gives a
-    small picture of a texture (8-bit RGB) or None. Without a colour map: the colour its other maps are named for."""
+    small picture of a texture (8-bit RGB) or None. Where every colour map is packed: their lightness in the colour
+    they are named for. Without a colour map: the colour the layer's other maps are named for."""
     out: dict[int, tuple[float, float, float]] = {}
+    packed: dict[int, tuple[float, float, float]] = {}
     named: dict[int, tuple[float, float, float]] = {}
     for kind in ("2d", "3d"):
         for layer, maps in layer_maps(terrain_mixes(names, database, kind)).items():
             if layer in out:
                 continue
-            found = [mean_colour(p) for t in maps
+            found = [mean_colour(p, [t]) for t in maps
                      if COLOUR_MAP.search(t) and (p := image(t)) is not None]
-            if found:
-                out[layer] = tuple(float(v) for v in np.mean(found, axis=0))
+            if true := [colour for colour, is_colour in found if is_colour]:
+                out[layer] = tuple(float(v) for v in np.mean(true, axis=0))
+            elif found:
+                packed.setdefault(layer, tuple(float(v) for v in np.mean([c for c, _ in found], axis=0)))
             elif layer not in named and (colour := named_colour(maps)) is not None:
                 named[layer] = colour
-    return named | out
+    return named | packed | out
 
 
 def paint_layers(masks, colours: dict[int, tuple[float, float, float]], under, square, largest: int = LARGEST,

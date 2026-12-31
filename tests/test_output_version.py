@@ -68,7 +68,7 @@ def test_levels_from_before_the_shader_drawn_buildings_are_outdated():
 
 
 def test_older_games_levels_from_before_their_own_levels_of_detail_are_outdated():
-    # 0.16.0 wrote the meshes of every game but Battlefield 6 (0.15.0) in the game's own levels of detail.
+    # 0.17.0 wrote the meshes of every game but Battlefield 6 (0.15.0) in the game's own levels of detail.
     for g in SPEC.games:
         least = (0, 15, 0) if g.key == "bf6" else (0, 16, 0)
         assert least <= tuple(int(v) for v in g.output_version.split(".")) <= tuple(int(v) for v in SPEC.version.split("."))

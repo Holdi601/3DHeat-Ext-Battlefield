@@ -816,7 +816,7 @@ def is_ground_colour(rgb: np.ndarray) -> bool:
     return bool(((t.max(2) <= BLACK) | mask_colours(t)).mean() < 0.5)
 
 
-def read_colormap(install: LegacyInstall, level: str, max_size: int = 4096, under=None):
+def read_colormap(install: LegacyInstall, level: str, max_size: int = 4096):
     """
     The terrain's colormap as one image, `(rgb, x0, z0, spacing)`, or None
     when the level's chunks carry none in the form described above, or when
@@ -826,14 +826,60 @@ def read_colormap(install: LegacyInstall, level: str, max_size: int = 4096, unde
     `SEAM_AGREES`.
 
     Battlefield 4's is not the ground's colour but what the colour of its
-    layers is multiplied by, half grey changing nothing (`tinted`). `under`,
-    another such image, fills what Battlefield 3 leaves unpainted.
+    layers is multiplied by, half grey changing nothing (`tinted`), as are
+    some levels' maps in the other games: `ground_map` tells.
 
     `rgb[r, c]` (uint8) is the colour of the texel centred on world x = x0 +
     (c + 0.5) * spacing, z = z0 + (r + 0.5) * spacing, rows along z. Finer
     pages over coarser ones; pages coarser than `spacing` are stretched (bilinear),
     finer ones averaged; zero where no page covers the square.
     """
+    read = _painted(install, level, max_size)
+    if read is None:
+        return None
+    image, covered, x0, z0, spacing = read
+    if install.generation == "bf4":
+        # What no page covers changes nothing.
+        image[~covered] = NEUTRAL
+    elif install.generation == "bf3" and covered.any():
+        # Ground no page paints: the painted ground's mean colour, not black.
+        image[~covered] = image[covered].mean(0).round().astype(np.uint8)
+    if install.generation != "bf4" and not is_ground_colour(image):
+        return None
+    return image, x0, z0, spacing
+
+
+def ground_map(install: LegacyInstall, level: str, layers=None, max_size: int = 4096):
+    """
+    `(colour map, whether it is a tint)`, the map as `read_colormap` gives it, or None. `layers`, the ground's layers
+    as such a picture, lie where the map does not hold the ground's colour: unpainted in Battlefield 3, paints in
+    Battlefield 1 and V (`without_paints`). A tint is what the layers' colour is multiplied by (`tinted`): every map of
+    Battlefield 4, and of the others where `is_tint` or `is_middle_grey` says so.
+    """
+    if install.generation != "bf3":
+        found = read_colormap(install, level, max_size)
+        if found is None or layers is None or install.generation == "bf4":
+            return None if found is None else (found, install.generation == "bf4")
+        found = without_paints(found, layers)
+        return found, is_tint(found[0])
+    read = _painted(install, level, max_size)
+    if read is None or not read[1].any():
+        return None
+    image, covered, x0, z0, spacing = read
+    tint = is_middle_grey(image[covered])
+    if tint:
+        image[~covered] = NEUTRAL
+        image = _without_water(image)
+    elif layers is None:
+        image[~covered] = image[covered].mean(0).round().astype(np.uint8)
+    elif not covered.all():
+        image[~covered] = _filling(_resized(layers, x0 + spacing / 2, z0 + spacing / 2, spacing, len(image)), covered,
+                                   image[covered].mean(0))
+    return ((image, x0, z0, spacing), tint) if tint or is_ground_colour(image) else None
+
+
+def _painted(install: LegacyInstall, level: str, max_size: int):
+    """(the colour map's texels, which of them a page paints, x0, z0, spacing) for `read_colormap`, or None."""
     res, own = _streaming_tree(install, level)
     tree = read_tree(res, level, install.generation)
     table = chunk_table(install)
@@ -889,19 +935,7 @@ def read_colormap(install: LegacyInstall, level: str, max_size: int = 4096, unde
         target = image[iz * cells : (iz + 1) * cells, ix * cells : (ix + 1) * cells]
         target[painted] = page[painted]
         covered[iz * cells : (iz + 1) * cells, ix * cells : (ix + 1) * cells] |= painted
-    if bf3 and covered.any() and not covered.all():
-        # Ground no page paints: its layers' colour, or the painted ground's mean colour, not black.
-        mean = image[covered].mean(0)
-        if under is None:
-            image[~covered] = mean.round().astype(np.uint8)
-        else:
-            image[~covered] = _filling(_resized(under, x0 + spacing / 2, z0 + spacing / 2, spacing, n), covered, mean)
-    if bf4:
-        # What no page covers changes nothing.
-        image[~covered] = NEUTRAL
-    elif not is_ground_colour(image):
-        return None
-    return image, x0, z0, spacing
+    return image, covered, x0, z0, spacing
 
 
 #: The value of a Battlefield 4 colour map that leaves the ground's colour as it is.
@@ -929,6 +963,9 @@ def _resized(picture, x0: float, z0: float, spacing: float, n: int) -> np.ndarra
 #: The share of a colour map that is pure grey from which it is a tint over the layers and not the ground's colour: a
 #: photograph from the air has next to none (0 to 0.3 %), Battlefield V's Crete has 22 % and paints on it.
 GREY_SHARE = 0.1
+#: Battlefield 3's maps that are tints: the least share of pure grey, and that grey's least median. Tints have 22 % and
+#: more, about 100 to 163; pictures from the air 21 % and less, 30 to 69 (bright only where there is next to none).
+GREY_TINT = (0.2, 90)
 #: Texels a side of the blocks in which paints are looked for, and the share of a block they must be.
 PAINT_BLOCK, PAINT_SHARE = 16, 0.015
 #: Blocks with paints a place must have: a yellow field without any blue has a few, the play areas 30 and more.
@@ -941,6 +978,24 @@ def is_tint(rgb: np.ndarray) -> bool:
     t = rgb[::step, ::step].astype(np.int16)
     grey = (t.max(2) - t.min(2) <= 3) & (t.max(2) > BLACK)
     return bool(grey.mean() >= GREY_SHARE)
+
+
+def is_middle_grey(painted: np.ndarray) -> bool:
+    """Whether the painted texels (n, 3) of a Battlefield 3 colour map are a tint over the layers: a fifth and more of
+    them pure grey, about as bright as what changes nothing (`GREY_TINT`). The grey of a picture from the air is its
+    black rock."""
+    t = painted[:: max(1, len(painted) // 1_000_000)].astype(np.int16)
+    grey = t[t.max(1) - t.min(1) <= 3]
+    return bool(len(grey) >= GREY_TINT[0] * len(t) and np.median(grey) >= GREY_TINT[1])
+
+
+def _without_water(tint: np.ndarray) -> np.ndarray:
+    """A tint without what it does to the ground under water, which it paints for the water's colour (cyan, violet)."""
+    much = np.zeros(tint.shape[:2], np.float32)
+    for top in range(0, len(tint), 512):
+        r, g, b = (tint[top : top + 512, :, k].astype(np.float32) for k in range(3))
+        much[top : top + 512] = np.clip((np.maximum(b - r, np.minimum(r, b) - g) - 6) / 20, 0, 1)
+    return np.round(tint + (NEUTRAL - tint.astype(np.float32)) * much[..., None]).astype(np.uint8)
 
 
 def _places(wide: np.ndarray, paints: np.ndarray) -> np.ndarray:

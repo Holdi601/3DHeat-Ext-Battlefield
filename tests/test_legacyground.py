@@ -144,11 +144,34 @@ def test_a_map_belongs_to_the_layers_no_mix_has_it_without():
     assert maps == {0: ["base_d"], 1: ["sand_d"], 2: ["sand_d"], 3: ["rock_d"]}
 
 
+def flat(*rgb):
+    return np.zeros((4, 4, 3), np.uint8) + np.array(rgb, np.uint8)
+
+
 def test_a_map_that_keeps_its_height_in_blue_gives_a_grey():
-    snow = np.zeros((4, 4, 3), np.uint8) + np.array([174, 162, 38], np.uint8)
-    grass = np.zeros((4, 4, 3), np.uint8) + np.array([82, 89, 37], np.uint8)
-    assert np.allclose(legacyground.mean_colour(snow) * 255, 168)
-    assert np.allclose(legacyground.mean_colour(grass) * 255, [82, 89, 37])
+    assert np.allclose(legacyground.mean_colour(flat(174, 162, 38))[0] * 255, 168)
+    assert np.allclose(legacyground.mean_colour(flat(82, 89, 37))[0] * 255, [82, 89, 37])
+
+
+@pytest.mark.parametrize("packed", [(160, 126, 169), (140, 103, 104), (113, 128, 127), (66, 145, 53), (63, 86, 0),
+                                    (136, 109, 97)])
+def test_a_map_of_no_grounds_colour_gives_what_it_is_named_for(packed):
+    colour, own = legacyground.mean_colour(flat(*packed), ["a/sand_03_d"])
+    assert not own and colour[0] > colour[1] > colour[2]
+    assert np.isclose((colour[0] + colour[1]) * 255, packed[0] + packed[1])
+
+
+@pytest.mark.parametrize("ground", [(206, 150, 107), (71, 71, 45), (209, 206, 204), (168, 165, 170), (63, 66, 68),
+                                    (66, 73, 43), (120, 131, 121), (136, 112, 97)])
+def test_sand_grass_snow_and_rock_keep_their_own_colours(ground):
+    colour, own = legacyground.mean_colour(flat(*ground), ["a/sand_03_d"])
+    assert own and np.allclose(colour * 255, ground)
+
+
+def test_asphalt_is_grey_whatever_its_map_keeps_in_blue():
+    colour, own = legacyground.mean_colour(flat(135, 132, 67), ["a/asphalt_03_d"])
+    assert not own and np.ptp(colour) < 0.02 and 0.5 < colour.mean() < 0.55
+    assert legacyground.mean_colour(flat(115, 110, 100), ["a/asphalt_01_d"])[1]
 
 
 def test_layers_are_painted_over_each_other_by_their_masks():
@@ -272,3 +295,32 @@ def test_a_colour_map_with_much_grey_is_a_tint():
     assert not legacyterrain.is_tint(rgb)
     rgb[:32] = 177
     assert legacyterrain.is_tint(rgb)
+
+
+def bf3_map(monkeypatch, painted):
+    from types import SimpleNamespace
+
+    covered = painted.max(2) > 0
+    monkeypatch.setattr(legacyterrain, "_painted", lambda *a: (painted.copy(), covered, 0.0, 0.0, 1.0))
+    layers = (np.full((8, 8, 3), 90, np.uint8), 4.0, 4.0, 8.0)
+    (rgb, *_), tint = legacyterrain.ground_map(SimpleNamespace(generation="bf3"), "t", layers)
+    return rgb, tint
+
+
+def test_a_battlefield_3_map_of_middle_grey_is_a_tint_and_leaves_the_sea_bed_alone(monkeypatch):
+    # Drawn as the ground's colour it made four levels plain grey, and one's sea bed violet.
+    painted = np.full((64, 64, 3), 127, np.uint8)
+    painted[:32] = (60, 150, 160)
+    painted[:8] = (40, 0, 50)
+    painted[60:] = 0
+    rgb, tint = bf3_map(monkeypatch, painted)
+    assert tint and (rgb[:32] == legacyterrain.NEUTRAL).all() and (rgb[60:] == legacyterrain.NEUTRAL).all()
+    assert (rgb[40] == 127).all()
+
+
+def test_a_battlefield_3_picture_from_the_air_with_black_rock_is_the_grounds_colour(monkeypatch):
+    painted = np.zeros((64, 64, 3), np.uint8) + np.array([120, 110, 90], np.uint8)
+    painted[:20] = 30
+    painted[60:] = 0
+    rgb, tint = bf3_map(monkeypatch, painted)
+    assert not tint and rgb[40, 0].tolist() == [120, 110, 90] and rgb[61].min() > 40
