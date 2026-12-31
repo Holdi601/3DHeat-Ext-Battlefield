@@ -164,8 +164,8 @@ def _extract_refractor(game: Path, m: MapSource, out: Path, log) -> list[Path]:
     return _outputs(out, m)
 
 
-#: 0.11.0 was their first; 0.16.0: meshes in the game's own levels of detail.
-REFRACTOR_OUTPUT_VERSION = "0.16.0"
+#: 0.11.0 was their first; 0.17.0: meshes in the game's own levels of detail.
+REFRACTOR_OUTPUT_VERSION = "0.17.0"
 
 
 def _refractor_game(key: str) -> GameSpec:
@@ -218,8 +218,8 @@ def _extract_bc2(game: Path, m: MapSource, out: Path, log) -> list[Path]:
 
 
 #: Bad Company 2 levels written before this have untextured ground, which the viewer draws white.
-#: 0.16.0: meshes in the game's own levels of detail.
-BC2_OUTPUT_VERSION = "0.16.0"
+#: 0.17.0: meshes in the game's own levels of detail.
+BC2_OUTPUT_VERSION = "0.17.0"
 
 
 def _bc2_game() -> GameSpec:
@@ -395,16 +395,16 @@ MODELS_OUTPUT_VERSION = "0.12.0"
 MODELS_OUTPUT_FORMAT = 3
 #: The version whose Frostbite levels (Battlefield 6, V, 4 and 1) are current: a level extracted before is outdated.
 #: 0.13.0: no pictures on cards, scenery within reach of the play area, backdrop terrain and Battlefield 4's ground
-#: textured. 0.16.0: Battlefield V's, 4's and 1's meshes in the games' own levels of detail.
-LEVELS_OUTPUT_VERSION = "0.16.0"
+#: textured. 0.17.0: Battlefield V's, 4's and 1's meshes in the games' own levels of detail.
+LEVELS_OUTPUT_VERSION = "0.17.0"
 #: The version whose Battlefield 6 levels are current. 0.13.2: palette buildings drawn through their facade and roof
 #: arrays, block tints carried in the vertices (one image per map) rather than baked into copies. 0.13.4: palette
 #: buildings coloured by their shader's rule, every layout of facade and roof arrays. 0.15.0: meshes in the game's own
 #: levels of detail; leaves cut out by their opacity maps.
 BF6_LEVELS_OUTPUT_VERSION = "0.15.0"
-#: The version whose Battlefield V levels are current. 0.13.4: house shells drawn from their texture arrays. 0.16.0: as
+#: The version whose Battlefield V levels are current. 0.13.4: house shells drawn from their texture arrays. 0.17.0: as
 #: `LEVELS_OUTPUT_VERSION`.
-BFV_LEVELS_OUTPUT_VERSION = "0.16.0"
+BFV_LEVELS_OUTPUT_VERSION = "0.17.0"
 
 
 def _game(key: str, maps, output_version: str, content: bool = True) -> GameSpec:
@@ -437,7 +437,7 @@ SPEC = Spec(
     # the tool's version (0.10.0 changed the vehicles only: camouflage, normal and roughness maps, variants).
     # Battlefield 6 alone: 0.13.2, its palette buildings drawn through their facade and roof arrays and its block
     # tints carried in the vertices; 0.13.4, those buildings coloured by their shader's rule. Battlefield V alone:
-    # 0.13.4, its house shells drawn from their texture arrays. All but Battlefield 6: 0.16.0, their meshes in the
+    # 0.13.4, its house shells drawn from their texture arrays. All but Battlefield 6: 0.17.0, their meshes in the
     # games' own levels of detail. The Refractor games and Bad Company 2: their levels only (no catalogue or vehicle
     # models).
     games=[_game("bf6", _maps_modern, BF6_LEVELS_OUTPUT_VERSION),

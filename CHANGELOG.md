@@ -1,14 +1,13 @@
 # Changelog
 
-## 0.16.0
+## 0.17.0
 
 - **The older Battlefields draw their scenery the way the games do.** Battlefield V, 4, 3, 1, 2142, 2, 1942,
   Vietnam and Bad Company 2 come with several versions of most objects, coarser ones for the distance. 3DHeat now
   uses those instead of simplified ones of its own, and changes from one to the next where the game does.
-- **No more black or neon-coloured ground.** Seven Battlefield 4 maps, five of Battlefield V and Tsaritsyn in
-  Battlefield 1 had it. Their ground now has its natural tint.
-- **Battlefield 1942 and Vietnam have their ground.** It was one pale colour; now it has the game's own roads, fields and
-  beaches.
+- **The older Battlefields have their real ground.** Battlefield V, 4, 3 and 1 show their grass, snow, sand, fields,
+  roads and tracks where the game has them, Bad Company 2 its roads, fields, rivers and lakes, Battlefield 1942 and
+  Vietnam the game's own ground pictures. Before, much of it was one pale colour, and on some maps black or neon.
 - **It tells you when a ground looks wrong.** After each map the program looks at the colours of the ground and warns if
   it is black, white or in false colours.
 - **Extract your maps again to get this.** The program offers it by itself.
@@ -29,8 +28,14 @@
   by the size on the screen.
 - Battlefield 1942 and Vietnam: every level of a StandardMesh file is read, not the first alone.
 - Battlefield 1: the far levels of its houses, drawn by a graph of their own, are drawn in the near ones' colour maps.
+- Battlefield 3, 4, 1 and V: the ground is mixed from its surface layers by their painted masks (`legacymasks`), each
+  layer in the mean colour of the maps its shader graph samples (`shaderdb`, `legacyground`), under the game's colour
+  map where the level has one, with the terrain's roads and marks laid on it (`legacydecals`). Battlefield 4's colour
+  map is read (BC1, a tint over the layers); it was taken for a black one.
 - What lies where the other levels keep the ground's colours is not taken for colours when it is black or a map of
-  paints, a channel each (`is_ground_colour`): those levels' ground is tinted by its slope.
+  paints, a channel each (`is_ground_colour`).
+- Bad Company 2: the terrain's material map gives each spot its surface, and the water surfaces are read
+  (`frostbite15`).
 - Battlefield 1942 and Vietnam: a level of detail that is far off the finest one's shape comes in later than the
   scripts say (`legacykinds.seen_alike`): they go for small screens and fog, and from above a town was made of houses
   with fallen-in roofs.
@@ -150,7 +155,7 @@
   installed: the map fails with "<file>: empty or broken glTF, not installed", and the status shows such a
   file already in the levels folder as `changed`, so the program offers to extract it again.
 - Levels of Battlefield 6, V, 4 and 1 lose the walls round their play area: pictures on cards (skyline planes,
-  matte paintings, smoke plumes, billboards) are left out by name or by shape (triangles averaging over 20,000 m²,
+  matte paintings, smoke plumes, billboards) are left out by name or by shape (triangles averaging over 20,000 mÂ²,
   mostly upright), where they stood as flat walls hundreds of metres high; so are a terrain backdrop's upright
   skirts, and everything more than 2 km beyond the play area and the heightfield (distant backdrops of 37 to 210 km,
   copies standing 15 km out), so a level's bounds are its play area's, not tens of kilometres.

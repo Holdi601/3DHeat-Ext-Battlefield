@@ -13,12 +13,15 @@ terrain's streaming resource. From the terrain's square on (four floats)::
                  u8 has pages here [u32 size, the pages, Battlefield 3]
 
 A group lists the four quadrants of one node of the quadtree, layer by layer, and has a page of 66 x 66 bytes (64 and
-a border of one) for every record that does not cover its box whole.
+a border of one; in five levels of Battlefield 1 and V 72 x 72, a border of four) for every record that does not cover
+its box whole.
 
 Where the pages lie: Battlefield 4 keeps a node's own group in the node's chunk, after the height page, its min/max
-pyramid and one more raster (`RASTER`; Battlefield 3 has none), or from the chunk's start where it has no height page; and the groups of its
-four quadrants, where these are not nodes themselves, in the node's second chunk after the same for all four. Battlefield 1 and V keep
-the groups of the four quadrants in the node's chunk. Four quadrants follow each other in the colour map's order.
+pyramid and one more raster (`RASTER`; Battlefield 3 has none), or from the chunk's start where it has no height page;
+and the groups of its four quadrants, where these are not nodes themselves, in the node's second chunk after the same
+for all four. Battlefield 1 and V keep the groups of the four quadrants in the node's chunk, but for some levels that
+are laid out as Battlefield 4's (`read_masks` tries both). Four quadrants follow each other in the colour map's
+order.
 
 Checked on one level of each game: the groups and records run out exactly at the next raster tree and are as many as
 announced; as many records are not whole as there are pages; and of the neighbouring pages of a layer that are not
@@ -37,14 +40,18 @@ import numpy as np
 from .frostbite import UnsupportedFrostbite
 from .frostbiteterrain import (CELL_ORDER, COLOUR_QUADRANTS, LayerMasks, LayerRecord, MaskGroup,
                                _borders_agree)
+from .legacyterrain import BF3_COLOUR_BYTES, COLOUR_BYTES
 
-PAGE = 66
-PAGE_BYTES = PAGE * PAGE
+#: Cells a side of a mask page, and the border around them: one, in some levels of Battlefield 1 and V four.
+CELLS = 64
+BORDERS = (1, 4)
 OLD_PYRAMID = 11
+#: The sizes of a colour map page, which may be all that is beside a node's masks.
+COLOURS = (BF3_COLOUR_BYTES, COLOUR_BYTES)
 #: The share of neighbouring pages' borders that must agree for the masks to be used.
 BORDERS_AGREE = 0.9
 #: The bytes of the raster between a node's heights and its masks, by the cells a side of its height page.
-RASTER = {128: 1225, 256: 4491}
+RASTER = {64: 359, 128: 1225, 256: 4491}
 
 
 def mask_groups(res: bytes, square: tuple[float, float, float, float], generation: str):
@@ -102,7 +109,7 @@ def _read_groups(res: bytes, at: int, square, old: bool):
         groups[key] = MaskGroup(pages, rows)
         if res[at]:
             (size,) = struct.unpack_from("<I", res, at + 1)
-            if size != pages * PAGE_BYTES:
+            if size != pages * (CELLS + 2) ** 2:
                 raise ValueError("a mask group's pages are not as large as their count says")
             kept[key] = res[at + 5 : at + 5 + size]
             at += 4 + size
@@ -126,8 +133,34 @@ def read_masks(tree, res: bytes, read_chunk, generation: str) -> LayerMasks | No
     groups, kept = mask_groups(res, tree.square, generation)
     if not groups:
         return None
+    cells = tree.samples - 2 * tree.border - 1
+    if cells not in RASTER:
+        raise UnsupportedFrostbite(f"where the ground masks lie beside height pages of {cells} cells is not known")
+    before = tree.samples**2 * 2 + (cells // 8 + 1) ** 2 * 4 + (0 if generation == "bf3" else RASTER[cells])
+    # Some levels of Battlefield 1 and V are laid out as Battlefield 4's; the borders tell.
+    ways = [(True, 1)] if generation in ("bf3", "bf4") else [(own, border) for border in BORDERS for own in (False, True)]
+    best = None
+    for own, border in ways:
+        tiles, pages, agree, compared = _place(tree, groups, kept, read_chunk, before, own, border)
+        if best is None or (agree, pages) > best[:2]:
+            best = agree, pages, compared, tiles
+        if compared and agree >= BORDERS_AGREE * compared:
+            break
+    agree, _pages, compared, tiles = best
+    if compared and agree < BORDERS_AGREE * compared:
+        raise UnsupportedFrostbite(
+            f"the ground masks' pages do not fit together ({agree:,} of {compared:,} borders agree)")
+    return LayerMasks(tiles) if tiles else None
+
+
+def _place(tree, groups: dict, kept: dict, read_chunk, before: int, own: bool, border: int = 1):
+    """The masks' tiles by layer, how many pages they have, how many borders of these agree and how many were compared.
+    `before` bytes of a chunk come before its masks; `own`: a node's chunk holds the node's own group, its second one
+    those of its quadrants."""
     tiles: dict[int, list] = {}
     edges: dict[tuple, np.ndarray] = {}
+    page_side = CELLS + 2 * border
+    page_bytes = page_side**2
     x_origin, z_origin = tree.square[:2]
     depth_of = lambda box: int(round(np.log2((tree.square[2] - x_origin) / (box[2] - box[0]))))
     placed = set()
@@ -145,11 +178,11 @@ def read_masks(tree, res: bytes, read_chunk, generation: str) -> LayerMasks | No
             if record.full:
                 tiles.setdefault(record.layer, []).append((depth, record.box, 255))
                 continue
-            page = np.frombuffer(data, np.uint8, PAGE_BYTES, at).reshape(PAGE, PAGE)
-            at += PAGE_BYTES
+            page = np.frombuffer(data, np.uint8, page_bytes, at).reshape(page_side, page_side)
+            at += page_bytes
             side = record.box[2] - record.box[0]
             edges[(side, record.layer, round((record.box[0] - x_origin) / side), round((record.box[1] - z_origin) / side))] = page
-            tiles.setdefault(record.layer, []).append((depth, record.box, page[1:-1, 1:-1]))
+            tiles.setdefault(record.layer, []).append((depth, record.box, page[border:-border, border:-border]))
         for layer, present in named.items():
             for qx, qz in CELL_ORDER:
                 if (qx, qz) not in present:
@@ -159,11 +192,6 @@ def read_masks(tree, res: bytes, read_chunk, generation: str) -> LayerMasks | No
 
     for box, data in kept.items():
         place(box, data, 0)
-    cells = tree.samples - 2 * tree.border - 1
-    if cells not in RASTER:
-        raise UnsupportedFrostbite(f"where the ground masks lie beside height pages of {cells} cells is not known")
-    before = tree.samples**2 * 2 + (cells // 8 + 1) ** 2 * 4 + (0 if generation == "bf3" else RASTER[cells])
-    own = generation in ("bf3", "bf4")
     for node in tree.nodes:
         box = _box(tree, node)
         half = (box[2] - box[0]) / 2
@@ -171,20 +199,17 @@ def read_masks(tree, res: bytes, read_chunk, generation: str) -> LayerMasks | No
                      for qx, qz in COLOUR_QUADRANTS]
         for guid, boxes in ((node.chunk, [box] if own else quadrants), (node.second, quadrants if own else [])):
             boxes = [b for b in boxes if b in groups and b not in placed]
-            need = sum(groups[b].pages for b in boxes) * PAGE_BYTES
+            need = sum(groups[b].pages for b in boxes) * page_bytes
             data = read_chunk(guid) if need and guid is not None and any(guid) else None
             if data is None or len(data) < need:
                 continue
             heights = before * (4 if guid is node.second else 1)
-            at = heights if len(data) >= heights + need else 0
+            # Without a height page the masks come first, alone or with the node's colour map behind them.
+            at = heights if len(data) >= heights + need and len(data) - need not in COLOURS else 0
             for b in boxes:
                 at = place(b, data, at)
     for box, group in groups.items():
         # Groups without a page need no chunk; one whose chunk is missing leaves the coarser masks standing.
         if box not in placed and group.pages == 0:
             place(box, None, 0)
-    agree, compared = _borders_agree(edges, 2)
-    if compared and agree < BORDERS_AGREE * compared:
-        raise UnsupportedFrostbite(
-            f"the ground masks' pages do not fit together ({agree:,} of {compared:,} borders agree)")
-    return LayerMasks(tiles) if tiles else None
+    return (tiles, len(edges), *_borders_agree(edges, 2 * border))

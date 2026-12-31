@@ -31,10 +31,10 @@ heat3d-battlefield-maps level all --game "<the Battlefield 1 folder>" -o levels/
 - `--detail-budget N` caps the placed meshes' triangles (default 3,000,000).
 - `--textures [PIXELS]` writes each placed mesh's colour map (at most PIXELS a
   side, 512 without a size) with its texture coordinates, alpha-tested where
-  the map's alpha cuts the surface out (fences, foliage); and in Battlefield 1
-  and V, and the Battlefield 3 levels that have one, the ground carries the
-  game's colour map as one texture (up to 4,096 pixels, about 2 m a pixel). A map the level's bundles do not hold leaves its surface
-  in the flat colour of its kind.
+  the map's alpha cuts the surface out (fences, foliage); and the ground
+  carries its picture as one texture (up to 4,096 pixels, 1 to 2 m a pixel;
+  see [The ground](#the-ground)). A map the level's bundles do not hold leaves
+  its surface in the flat colour of its kind.
 
 Expect 20 to 60 seconds and 100 to 130 MB a level (Battlefield V: 30 to 50
 seconds and 130 to 170 MB; Battlefield 3: 5 to 35 seconds and 60 to 145 MB); a level whose meshes keep
@@ -49,7 +49,7 @@ colours: please report that level. "One plain colour" means that no picture of t
 
 | Part | What |
 |---|---|
-| `ground:terrain` | the heightfield: the play area at 1 to 3 m, the rest of the terrain square coarser; coloured by the game's colour map in Battlefield 1 and V and the Battlefield 3 levels that have one (with `--textures`: that map as its texture; `ground:terrain outside the colour map` for any of it the map does not cover), with `--textures` by the game's own ground pictures in Battlefield 1942 and Vietnam, by slope in Battlefield 4 and where a level has no colour map (with `--textures`: that tint as a texture, its flat ground in the middle colour of the terrain's surface maps) |
+| `ground:terrain` | the heightfield: the play area at 1 to 3 m, the rest of the terrain square coarser; coloured by its layers, colour map and roads (see [The ground](#the-ground); with `--textures`: that picture as its texture; `ground:terrain outside the colour map` for any of it the picture does not cover), with `--textures` by the game's own ground pictures in Battlefield 1942 and Vietnam, by slope where a level's files say nothing about its ground |
 | `ground:terrain backdrop` | the distant terrain, ground and mountains the level places round the map, with the colour map beside the mesh (named after it or its shader) where its material names none; without one, in the ground's colour |
 | `structure:buildings`, `structure:props`, `structure:rocks`, `structure:trees`, `structure:infrastructure`, `water:water` | every mesh the level places, by what its asset path says it is, in flat colours; with `--textures`, one part per colour map, `<kind> t_<texture>` |
 
@@ -104,6 +104,32 @@ applied. Expansion levels of Battlefield 4 keep their bundles whole in the
 - **Terrain**: the streaming tree's quadtree of height pages
   (`legacyterrain.py`); every page is checked against its neighbours and its
   parent before it is used.
+
+### The ground
+
+The game draws the ground of these four from surface layers (grass, mud, snow,
+rock, asphalt ...), each with a painted mask that says where it lies and how
+much. 3DHeat lays them over each other the same way, in one picture:
+
+- **Which maps a layer has** is in the level's compiled shader database: the
+  terrain has one shader for each mix of layers, named for them, and the
+  database lists the maps each samples (`shaderdb.py`, `legacyground.py`). A
+  layer is drawn in the mean colour of its colour maps.
+- **Where each layer lies** is in the terrain's streaming tree and its chunks
+  (`legacymasks.py`). Every mask page's edge is checked against its
+  neighbour's; when they do not fit, the masks are not used.
+- **The colour map**, where a level has one, is the ground's colour in
+  Battlefield 1, V and 3 (Battlefield 3 leaves places unpainted: there the
+  layers show) and a tint over the layers in Battlefield 4.
+- **Roads, tracks and marks** are triangles laid on the ground, each with a
+  shader graph that names its maps (`legacydecals.py`).
+
+Not exact: the shaders also tint and vary their layers by numbers of their
+own, which are not read. A layer with no colour map (much of the snow and
+the wide grass) gets the usual colour of what its other maps are named for,
+and a cliff's layer, painted over whole mountains, is drawn on steep ground
+only, from a slope of about 27 to 42 degrees on. From close by the ground is
+smooth: the picture has one colour every metre or two, not the maps' grain.
 
 Nothing is decrypted: none of these files is encrypted. The payloads of
 Battlefield 4 and 1 are LZ4 blocks or stored as they are, Battlefield V's
@@ -167,10 +193,9 @@ part per slice and tint pair (`<kind> t_<array> slice <n> tints ...`).
   slice, and a roof's wet and ash mask (its tint mix is taken as one half);
   a house's far LOD slices of 100 and more, which its shader remaps by
   constants of its own, stay in their kind's flat colour.
-- Battlefield 3: surfaces whose shader keeps its textures in the level's
+- Battlefield 3: meshes whose shader keeps its textures in the level's
   compiled shader database stay in their kind's flat colour (a third to a
-  half of a level's sections are textured). Levels with no colour map are
-  tinted by slope. Five levels (the four Close Quarters levels and MP_011)
+  half of a level's sections are textured). Five levels (the four Close Quarters levels and MP_011)
   have no terrain resource; they are written without ground.
 
 ## Battlefield: Bad Company 2
@@ -193,11 +218,10 @@ heat3d-battlefield-maps level all --game "<the Bad Company 2 folder>" -o levels/
 - `level <name>` writes `<Level>.glb` to `battlefield-bad-company-2`: the
   terrain (the play area at 1 m, coarser rings round it) and every placed
   mesh, in flat colours by kind. With `--textures` (the standalone program
-  passes it) the ground is a texture: its slope tint baked over each
-  heightfield, the flat ground in the median colour of the level's terrain
-  layers. The game blends those layers through masks and compiled shaders,
-  which are not read, so the ground shows no roads or fields. The placed
-  meshes' textures and water are not read: a mesh's colour maps are named
+  passes it) the ground is a texture: the terrain's material map says which
+  surface each spot has, and each surface is drawn in the mean colour of its
+  maps, so roads, fields and river beds show; lakes and rivers have their
+  water. The placed meshes' textures are not read: a mesh's colour maps are named
   only in the level's compiled shaders, and past the position a vertex's
   layout belongs to its shader, so texture coordinates cannot be found
   reliably.

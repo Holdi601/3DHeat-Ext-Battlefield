@@ -53,11 +53,11 @@ def _wave(x: np.ndarray, z: np.ndarray) -> np.ndarray:
     return ((np.sin(x / 9.0) + np.cos(z / 7.0)) * 50 + 128).astype(np.uint8)
 
 
-def _page(box) -> bytes:
-    """The mask page of a quadrant: the wave at its texels and one more on each side."""
+def _page(box, border: int = 1) -> bytes:
+    """The mask page of a quadrant: the wave at its texels and `border` more on each side."""
     step = (box[2] - box[0]) / 64
-    xs = box[0] + (np.arange(66) - 0.5) * step
-    zs = box[1] + (np.arange(66) - 0.5) * step
+    xs = box[0] + (np.arange(64 + 2 * border) - border + 0.5) * step
+    zs = box[1] + (np.arange(64 + 2 * border) - border + 0.5) * step
     return _wave(xs[None, :], zs[:, None]).tobytes()
 
 
@@ -65,12 +65,12 @@ QUADRANTS = [(-64.0, -64.0, 0.0, 0.0), (0.0, -64.0, 64.0, 0.0), (0.0, 0.0, 64.0,
 SQUARE = (-64.0, -64.0, 64.0, 64.0)
 
 
-def mask_tree(generation: str, inside: bool) -> tuple[bytes, bytes]:
+def mask_tree(generation: str, inside: bool, border: int = 1) -> tuple[bytes, bytes]:
     """The masks of one node: layer 0 everywhere, layer 2 by the wave. (resource, pages)"""
     old = generation in ("bf3", "bf4")
     rows = b"".join(struct.pack("<B4fBB", layer, *q, 1, layer == 0) + (struct.pack("<H", 11) if old else b"") + b"\xff" * 11
                     for layer in (0, 2) for q in QUADRANTS)
-    pages = b"".join(_page(q) for q in QUADRANTS)
+    pages = b"".join(_page(q, border) for q in QUADRANTS)
     out = b"\7" * 40 + struct.pack("<4f", *SQUARE) + struct.pack("<3I", 1, 8, 0)
     # The first group's first word begins with the last byte before it.
     out += (b"" if old else struct.pack("<I", 4)) + b"\0" + struct.pack("<HI", 8, 4) + rows
@@ -109,6 +109,18 @@ def test_battlefield_1_masks_lie_with_the_node_above(generation):
     whole.square = (-64.0, -64.0, 192.0, 192.0)
     res = res.replace(struct.pack("<4f", *SQUARE), struct.pack("<4f", *whole.square), 1)
     masks = legacymasks.read_masks(whole, res, lambda guid: pages, generation)
+    got = masks.raster(2, (-64.0, -64.0), 1.0, (128, 128))
+    at = np.arange(128) - 63.5
+    assert np.abs(got * 255 - _wave(at[None, :], at[:, None])).max() <= 1
+
+
+@pytest.mark.parametrize("border", [1, 4])
+@pytest.mark.parametrize("before", [133 * 133 * 2 + 17 * 17 * 4 + 1225, 0])
+def test_some_levels_of_battlefield_1_and_v_keep_a_nodes_own_masks_or_wider_borders(border, before):
+    # `before` 0: a node without a height page keeps its masks first and its colour map behind them.
+    res, pages = mask_tree("bfv", False, border)
+    chunk = b"\x11" * before + pages + b"\x77" * legacyterrain.COLOUR_BYTES
+    masks = legacymasks.read_masks(tree(b"\2" * 16), res, lambda guid: chunk, "bfv")
     got = masks.raster(2, (-64.0, -64.0), 1.0, (128, 128))
     at = np.arange(128) - 63.5
     assert np.abs(got * 255 - _wave(at[None, :], at[:, None])).max() <= 1
@@ -153,13 +165,38 @@ def test_layers_are_painted_over_each_other_by_their_masks():
     assert rgb[n - 3, 2].tolist() == [200, 200, 200]
 
 
-def decals(generation: str) -> bytes:
-    names, flags, stride, uv_at, rgba_at = legacydecals.FORMS[generation]
+def test_a_layer_without_a_colour_map_has_the_colour_its_maps_are_named_for():
+    snow, grass = (legacyground.named_colour([m]) for m in ("a/t_arctic_snowwind_04_nrh", "a/t_grassbigtile_01_nrh"))
+    assert min(snow) > 0.7 and grass[1] > grass[2]
+    assert legacyground.named_colour(["a/t_variation_03_rgb"]) is None
+
+
+def test_a_cliffs_layer_shows_on_steep_ground_only():
+    from heat3d_ext_battlefield.frostbiteterrain import LayerMasks
+
+    names = [f"a/terrain__{mix}__2d__0" for mix in ("0mv", "0mv_1mv")]
+    db = shaderdb.ShaderDatabase(database("bfv", [(names[0], ["a/t_snow_nrh"]), (names[1], ["a/t_snow_nrh", "a/t_cliffwall_02_c"])]), "bfv")
+    assert legacyground.cliff_layers(names, db) == {1}
+    # Flat in the west, a metre up a metre in the east.
+    heights = np.maximum(np.arange(128) - 64, 0) + np.zeros((128, 1))
+    steep = legacyground.steepness(heights, -64.0, -64.0, 1.0)
+    masks = LayerMasks({1: [(0, SQUARE, 255)]})
+    under = (np.full((2, 2, 3), 200, np.uint8), -64.0, -64.0, 128.0)
+    rgb = legacyground.paint_layers(masks, {1: (0.0, 0.0, 0.0)}, under, SQUARE, cliffs={1}, steep=steep)[0]
+    n = rgb.shape[0]
+    assert rgb[n // 2, n // 4].tolist() == [200] * 3 and rgb[n // 2, 3 * n // 4].tolist() == [0] * 3
+
+
+def decals(generation: str, bare: bool = False) -> bytes:
+    names, flags, wide, wide_uv, wide_rgba = legacydecals.FORMS[generation]
     rows, vertices, index = b"", b"", b""
     for k, x in enumerate((0.0, 40.0)):
+        # Battlefield 1 and V mix marks whose vertices have tangents with marks whose have not.
+        plain = bare and k == 0
+        stride, uv_at, rgba_at = legacydecals.BARE if plain else (wide, wide_uv, wide_rgba)
         head = b"Levels/A/Road_2D\0" + b"\0" * (names - 1)
-        where = (4 * k, 4 * k + 4) if generation == "bf3" else (4 * k * stride, 4 * stride)
-        rows += head + struct.pack("<II", 6 * k, 2) + bytes(48) + struct.pack("<fII", 0.01, *where) + b"\1" * flags
+        where = (4 * k, 4 * k + 4) if generation == "bf3" else (len(vertices), 4 * stride)
+        rows += head + struct.pack("<II", 6 * k, 2) + bytes(48) + struct.pack("<fII", 0.01, *where) + (b"\1\0\1" if plain else b"\1" * flags)
         for dx, dz in ((0, 0), (8, 0), (0, 30), (8, 30)):
             v = bytearray(stride)
             v[0:8] = struct.pack("<2f", x + dx, dz)
@@ -170,9 +207,9 @@ def decals(generation: str) -> bytes:
     return struct.pack("<fIIBI", 60.0, 0, 1, 0, 2) + rows + struct.pack("<II", len(vertices), len(index)) + vertices + index
 
 
-@pytest.mark.parametrize("generation", GAMES)
-def test_roads_are_laid_on_the_ground(generation):
-    read, graphs = legacydecals.read_decals(decals(generation), generation)
+@pytest.mark.parametrize("generation, bare", [*((g, False) for g in GAMES), ("bf1", True), ("bfv", True)])
+def test_roads_are_laid_on_the_ground(generation, bare):
+    read, graphs = legacydecals.read_decals(decals(generation, bare), generation)
     assert graphs == ["Levels/A/Road_2D"] * 2 and [b.triangles for b in read.batches] == [2, 2]
     road = Layer(None, (1.0, 0.0, 0.0), None, False, 1.0)
     ground = (np.zeros((64, 64, 3), np.uint8), 0.5, 0.5, 1.0)
@@ -207,3 +244,12 @@ def test_a_battlefield_4_colour_map_tints_the_ground():
     rgb, x0, _z0, step = legacyterrain.tinted(ground, (tint, 0.0, 0.0, 0.5))
     assert rgb.shape == (8, 8, 3) and (x0, step) == (0.25, 0.5)
     assert rgb[0, 0].tolist() == [53] * 3 and rgb[7, 7].tolist() == [100] * 3
+
+
+def test_the_layers_fill_an_unpainted_edge_in_the_colour_maps_shade():
+    covered = np.ones((8, 8), bool)
+    covered[:2] = False
+    layers = np.full((8, 8, 3), 100, np.uint8)
+    assert (legacyterrain._filling(layers, covered, np.array([60.0, 80.0, 100.0])) == [60, 80, 100]).all()
+    # A map that paints little says nothing about the rest.
+    assert (legacyterrain._filling(layers, ~covered, np.array([60.0, 80.0, 100.0])) == 100).all()

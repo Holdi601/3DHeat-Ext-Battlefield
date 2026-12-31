@@ -498,7 +498,7 @@ def _laid_ground(install, level: str, files, heights, x0, z0, spacing, flat_colo
         report["ground layers"] = "; ".join(ground.notes)
     layers = None
     if ground is not None and ground.layered:
-        layers = ground.picture(baked_colour_map(heights, x0, z0, spacing, flat_colour))
+        layers = ground.picture(baked_colour_map(heights, x0, z0, spacing, flat_colour), (heights, x0, z0, spacing))
     try:
         colour_map = read_colormap(install, level, max_size=4096, under=layers)
     except (UnsupportedFrostbite, ValueError, IndexError):

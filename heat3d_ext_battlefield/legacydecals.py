@@ -10,7 +10,7 @@ them as triangles from above::
                  u32 first index, u32 triangles, two boxes of six floats, f32,
                  Battlefield 3: u32 first vertex, u32 the vertex after the last
                  the later ones: u32 where the vertices begin in bytes, u32 their bytes, then one flag byte in
-                 Battlefield 4 and three in 1 and V
+                 Battlefield 4 and three in 1 and V, the second of which says whether the vertices have tangents
     u32 bytes of vertices, u32 bytes of indices, the vertices, the indices (u32; counted from the record's first
     vertex, in Battlefield 3 from the first of all)
 
@@ -37,8 +37,10 @@ from .groundcheck import mask_colours
 #: Per game: the graph names a record has, the flag bytes that end it, the size of a vertex and where its u, v and
 #: its four half floats lie.
 FORMS = {"bf3": (2, 0, 24, 8, 16), "bf4": (3, 1, 24, 8, 16), "bf1": (4, 3, 40, 24, 32), "bfv": (4, 3, 40, 24, 32)}
-COLOUR = re.compile(r"_(d|c|cs|ca|cu)$")
-SHAPE = re.compile(r"_(nah|nrh|nx|na|nma)$")
+#: The last three for a record of Battlefield 1 and V whose vertices have no tangents.
+BARE = (24, 8, 16)
+COLOUR = re.compile(r"_(d|c|cs|ca|cu|color)(_\d+|_skipmipconsole)*$")
+SHAPE = re.compile(r"_(nah|nrh|nx|na|nma)(_\d+|_skipmipconsole)*$")
 LINES = re.compile(r"line|crossing|marking")
 #: What several graphs carry for the ash and snow laid on everything, not the mark's own.
 WEATHER = re.compile(r"(^|/)(light|heavy)?(ash|snow)(light|heavy)?_")
@@ -64,13 +66,33 @@ def read_decals(res: bytes, generation: str, name: str = "decals") -> tuple[Deca
                 at = end + 1
             first, triangles = struct.unpack_from("<II", res, at)
             a, b = struct.unpack_from("<II", res, at + 60)
+            form = BARE if flags == 3 and not res[at + 69] else (stride, uv_at, rgba_at)
             at += 68 + flags
-            rows.append((graph, first, triangles, a, b))
+            rows.append((graph, first, triangles, a, b, form))
         vertex_bytes, index_bytes = struct.unpack_from("<II", res, at)
-        raw = np.frombuffer(res, np.uint8, vertex_bytes // stride * stride, at + 8).reshape(-1, stride)
+        raw = res[at + 8 : at + 8 + vertex_bytes]
         index = np.frombuffer(res, "<u4", index_bytes // 4, at + 8 + vertex_bytes).astype(np.int64)
-    except (struct.error, ValueError, UnicodeDecodeError) as exc:
+    except (struct.error, ValueError, IndexError, UnicodeDecodeError) as exc:
         raise UnsupportedFrostbite(f"{name}: not the decal layout this reads ({exc})") from None
+
+    out, batches, graphs, total = [], [], [], 0
+    for graph, first, triangles, a, b, form in rows:
+        here = index[first : first + 3 * triangles]
+        low, high = (a * stride, b * stride) if generation == "bf3" else (a, a + b)
+        if generation == "bf3":
+            here = here - a
+        vertices = _vertices(raw[low:high], *form)
+        if len(here) != 3 * triangles or (len(here) and (here.min() < 0 or here.max() >= len(vertices))):
+            raise UnsupportedFrostbite(f"{name}: a mark's triangles name vertices of another")
+        out.append(vertices[here])
+        batches.append(Batch(total, triangles, 1.0))
+        graphs.append(graph)
+        total += 3 * triangles
+    return Decals(np.concatenate(out) if out else np.zeros(0, VERTEX), batches), graphs
+
+
+def _vertices(data: bytes, stride: int, uv_at: int, rgba_at: int) -> np.ndarray:
+    raw = np.frombuffer(data, np.uint8, len(data) // stride * stride).reshape(-1, stride)
 
     def column(offset: int, kind: str, n: int) -> np.ndarray:
         size = np.dtype(kind).itemsize * n
@@ -80,20 +102,7 @@ def read_decals(res: bytes, generation: str, name: str = "decals") -> tuple[Deca
     place, uv, much = column(0, "<f4", 2), column(uv_at, "<f4", 2), column(rgba_at, "<f2", 4)
     vertices["x"], vertices["z"], vertices["u"], vertices["v"] = place[:, 0], place[:, 1], uv[:, 0], uv[:, 1]
     vertices["rgba"] = np.clip(np.nan_to_num(much[:, :1]), 0, 1)
-    out, batches, graphs, total = [], [], [], 0
-    for graph, first, triangles, a, b in rows:
-        if generation == "bf3":
-            low, high, here = a, b, index[first : first + 3 * triangles]
-        else:
-            low, high = a // stride, (a + b) // stride
-            here = index[first : first + 3 * triangles] + low
-        if len(here) != 3 * triangles or (len(here) and (here.min() < low or here.max() >= min(high, len(vertices)))):
-            raise UnsupportedFrostbite(f"{name}: a mark's triangles name vertices of another")
-        out.append(vertices[here])
-        batches.append(Batch(total, triangles, 1.0))
-        graphs.append(graph)
-        total += 3 * triangles
-    return Decals(np.concatenate(out) if out else np.zeros(0, VERTEX), batches), graphs
+    return vertices
 
 
 def graph_layer(graph: str, textures: list[str], image) -> Layer | None:

@@ -885,8 +885,11 @@ def read_colormap(install: LegacyInstall, level: str, max_size: int = 4096, unde
         covered[iz * cells : (iz + 1) * cells, ix * cells : (ix + 1) * cells] |= painted
     if bf3 and covered.any() and not covered.all():
         # Ground no page paints: its layers' colour, or the painted ground's mean colour, not black.
-        image[~covered] = (image[covered].mean(0).round().astype(np.uint8) if under is None else
-                           _resized(under, x0 + spacing / 2, z0 + spacing / 2, spacing, n)[~covered])
+        mean = image[covered].mean(0)
+        if under is None:
+            image[~covered] = mean.round().astype(np.uint8)
+        else:
+            image[~covered] = _filling(_resized(under, x0 + spacing / 2, z0 + spacing / 2, spacing, n), covered, mean)
     if bf4:
         # What no page covers changes nothing.
         image[~covered] = NEUTRAL
@@ -897,6 +900,16 @@ def read_colormap(install: LegacyInstall, level: str, max_size: int = 4096, unde
 
 #: The value of a Battlefield 4 colour map that leaves the ground's colour as it is.
 NEUTRAL = 128
+
+
+def _filling(layers: np.ndarray, covered: np.ndarray, mean: np.ndarray) -> np.ndarray:
+    """The layers' colours where the colour map is unpainted. Where the map paints most of the ground they are brought to
+    its shade: a level's map stops at an edge far out, and beyond it the ground was a pale stripe."""
+    out = layers[~covered]
+    if covered.mean() > 0.5:
+        shade = np.clip(mean / np.maximum(layers[covered].mean(0), 1), 0.5, 1.5)
+        out = np.clip(np.round(out * shade), 0, 255).astype(np.uint8)
+    return out
 
 
 def _resized(picture, x0: float, z0: float, spacing: float, n: int) -> np.ndarray:
