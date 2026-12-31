@@ -27,8 +27,8 @@ MOST_TRIANGLES = 400_000
 #: A colour is black up to this, and white from this on (of 255, every channel).
 BLACK, WHITE = 10, 250
 #: The share of the ground from which on a colour counts as a fault. A little of each is on many a level: tar, a burnt
-#: patch, fresh snow, a painted line.
-FAULT = {"black": 0.3, "white": 0.5, "mask colours": 0.2}
+#: patch, a painted line; and a snow map can be white over two thirds (War Thunder's winter Stalingrad).
+FAULT = {"black": 0.3, "white": 0.8, "mask colours": 0.2}
 #: A ground whose colours stray less than this from their mean (of 255) is one plain colour: no picture of it was found.
 PLAIN = 6.0
 
