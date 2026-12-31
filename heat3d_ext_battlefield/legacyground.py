@@ -41,6 +41,12 @@ NAMED = ((PAVED, (0.46, 0.46, 0.45)),
          (re.compile(r"cliff|rock|stone"), (0.41, 0.40, 0.39)),
          (re.compile(r"sand|beach|desert"), (0.62, 0.55, 0.45)),
          (re.compile(r"mud|dirt|soil|gravel|ground"), (0.47, 0.41, 0.34)))
+SNOW = NAMED[1]
+SNOW_RELIEF = re.compile(r"(snow|_ice).*_n[a-z]*(_\d+)*$")
+#: How much snow lies on a layer that has a snow's relief map beside the colour map of what is under it (mud): its
+#: shader lays the snow, whole but for steep and trodden places. Seen on Battlefield V's Fjell 652, whose play area was
+#: brown in a white mountain range.
+SNOW_LIES = 0.8
 #: Layers drawn on steep ground only, from none of them to whole between these two slopes (metres up a metre along).
 CLIFF = re.compile(r"cliff|mountainrock|rock_?(wall|face)")
 STEEP = (0.5, 0.9)
@@ -144,6 +150,15 @@ def steepness(heights, x0: float, z0: float, spacing: float):
     return np.round(much * 255).astype(np.uint8), x0, z0, spacing
 
 
+def under_snow(colour: np.ndarray, maps: list[str]) -> np.ndarray:
+    """A layer's colour with the snow on it (`SNOW_LIES`) where only its other maps are a snow's, not its colour map."""
+    short = [t.rsplit("/", 1)[-1].lower() for t in maps]
+    own = [t for t in short if COLOUR_MAP.search(t)]
+    if any(SNOW[0].search(t) for t in own) or not any(SNOW_RELIEF.search(t) for t in short):
+        return colour
+    return colour + (np.array(SNOW[1]) - colour) * SNOW_LIES
+
+
 def layer_colours(names, database, image) -> dict[int, tuple[float, float, float]]:
     """Each layer's mean colour (0..1), from its colour maps as seen from afar, else near by. `image(name)` gives a
     small picture of a texture (8-bit RGB) or None. Where every colour map is packed: their lightness in the colour
@@ -158,7 +173,7 @@ def layer_colours(names, database, image) -> dict[int, tuple[float, float, float
             found = [mean_colour(p, [t]) for t in maps
                      if COLOUR_MAP.search(t) and (p := image(t)) is not None]
             if true := [colour for colour, is_colour in found if is_colour]:
-                out[layer] = tuple(float(v) for v in np.mean(true, axis=0))
+                out[layer] = tuple(float(v) for v in under_snow(np.mean(true, axis=0), maps))
             elif found:
                 packed.setdefault(layer, tuple(float(v) for v in np.mean([c for c, _ in found], axis=0)))
             elif layer not in named and (colour := named_colour(maps)) is not None:

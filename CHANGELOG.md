@@ -35,6 +35,8 @@
   map is read (BC1, a tint over the layers); it was taken for a black one.
   Some levels' maps of the other three are such tints too (`ground_map`): of Battlefield 3 those of the later packs, whose
   ground was plain grey.
+- Battlefield V: mud under a snow's relief map is drawn as the snowfield it is (Fjell 652's play area was brown).
+- The fine ground of the play area and the coarse ground round it close: a row of black teeth ran along one side.
 - What lies where the other levels keep the ground's colours is not taken for colours when it is black or a map of
   paints, a channel each (`is_ground_colour`).
 - Bad Company 2: the terrain's material map gives each spot its surface, and the water surfaces are read

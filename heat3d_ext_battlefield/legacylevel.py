@@ -573,8 +573,10 @@ def terrain(install, level: str, play: tuple[float, float, float, float] | None,
     faces = _grid_faces(cr, cc, valid)
     if cut is not None:
         r0, r1, c0, c1 = cut
-        fr = (faces[:, 0] // cc)
-        fc = (faces[:, 0] % cc)
+        # A triangle's cell by its lowest row and column: by its first corner every other one was the next cell's, and
+        # a row of teeth was open along one side of the play area.
+        fr = (faces // cc).min(1)
+        fc = (faces % cc).min(1)
         inside = (fr >= r0) & (fr < r1) & (fc >= c0) & (fc < c1)
         faces = faces[~inside]
     pts = np.stack([gx.ravel(), np.nan_to_num(coarse).ravel(), gz.ravel()], 1)

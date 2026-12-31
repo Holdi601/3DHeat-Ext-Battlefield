@@ -187,6 +187,24 @@ def test_a_terrain_without_a_colour_map_gets_its_slope_tint_baked():
     assert np.abs(steep.astype(int) - np.round(np.array(ROCK) * 255)).max() <= 1
 
 
+def test_the_fine_play_area_and_the_coarse_ground_round_it_close(monkeypatch):
+    # Along one side of the play area every other triangle was missing, a row of black teeth.
+    monkeypatch.setattr(legacylevel, "COARSE", 40)
+    monkeypatch.setattr(legacylevel, "FINE", 100)
+    monkeypatch.setattr(legacyterrain, "read_heightfield", lambda *a, **k: (np.zeros((161, 161), np.float32), 0.0, 0.0, 1.0))
+    monkeypatch.setattr(legacyterrain, "ground_map", lambda *a, **k: None)
+    points, faces, *_ = legacylevel.terrain(None, "test level", (40.0, 48.0, 100.0, 90.0), {})
+    a, b, c = points[faces][:, :, [0, 2]].transpose(1, 0, 2).astype(float)
+    area = np.abs((b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (c[:, 0] - a[:, 0]) * (b[:, 1] - a[:, 1])) / 2
+    assert set(area) == {0.5, 12.5}
+    assert area.sum() == 160 * 160
+    # No place is covered twice either: each cell's middle quarter points lie in one triangle of the fine or the coarse.
+    fine = area == 0.5
+    middle = (a + b + c)[~fine] / 3
+    lo, hi = np.min([a[fine], b[fine], c[fine]], (0, 1)), np.max([a[fine], b[fine], c[fine]], (0, 1))
+    assert not ((middle > lo) & (middle < hi)).all(1).any()
+
+
 def test_the_baked_ground_is_drawn_whole_through_its_texture(monkeypatch):
     # The viewer draws untextured ground white: every triangle of a terrain without a colour map must be painted.
     heights = _heightfield()

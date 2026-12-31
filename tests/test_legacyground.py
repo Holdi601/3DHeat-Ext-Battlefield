@@ -175,6 +175,17 @@ def test_a_sand_map_that_is_blue_or_green_gives_sand(packed):
     assert legacyground.mean_colour(flat(157, 151, 143), ["a/t_sand_01_d"])[1]
 
 
+def test_mud_with_a_snows_relief_over_it_is_a_snowfield():
+    mud = np.array([97, 85, 74]) / 255
+    maps = ["a/t_gen_mudpile_05_cs", "a/t_gen_mudpile_05_nrh_nrh", "a/t_arctic_snowrough_01_nrh"]
+    assert legacyground.under_snow(mud, maps).min() > 0.65
+    assert (legacyground.under_snow(mud, maps[:2]) == mud).all()
+    trees = ["a/t_neu_backdropbushesfoxhunt_01_d", "a/t_foresttreesarctic_distance_nrh"]
+    assert (legacyground.under_snow(mud, trees) == mud).all()
+    rocky = ["a/t_arctic_snowrocky_01_cs", "a/t_arctic_snowrocky_01_nrh"]
+    assert (legacyground.under_snow(mud, rocky) == mud).all()
+
+
 def test_asphalt_is_grey_whatever_its_map_keeps_in_blue():
     colour, own = legacyground.mean_colour(flat(135, 132, 67), ["a/asphalt_03_d"])
     assert not own and np.ptp(colour) < 0.02 and 0.5 < colour.mean() < 0.55
