@@ -21,6 +21,10 @@ from heat3d_ext_battlefield.frostbite15 import (
     FbrbArchive,
     ITEXTURE_HEADER,
     build_bc2_level,
+    MATERIAL_COLOURS,
+    material_colours,
+    read_material_map,
+    read_water_mesh,
     decode_itexture,
     extract_fbrb,
     heightfield_mesh,
@@ -644,6 +648,81 @@ def test_bc2_ground_without_layer_maps_is_still_a_texture(tmp_path):
     model = build_bc2_level(bc2_install(tmp_path / "game"), "MP_001", textures=512)
     assert sorted(model.textures) == ["ground:terrain", "ground:terrain 2"]
     assert "no terrain layer's colour map read" in model.report["terrain"]
+
+
+def material_map(cells: np.ndarray, names: list[str]) -> bytes:
+    """A TerrainMaterialMap resource: blocks of 512 x 256 cells, each row packed, then the names."""
+    side = cells.shape[0]
+    out = bytearray(struct.pack("<IH", side, side // 512 * (side // 256)))
+    for z in range(0, side, 256):
+        for x in range(0, side, 512):
+            rows = []
+            for row in cells[z : z + 256, x : x + 512].astype(np.uint8):
+                two, packed, i = (row[::2] | row[1::2] << 4).tolist(), bytearray(), 0
+                while i < len(two):
+                    run = 1
+                    while i + run < len(two) and run < 256 and two[i + run] == two[i]:
+                        run += 1
+                    packed += bytes([two[i]]) if run == 1 else bytes([two[i], two[i], run - 1])
+                    i += run
+                rows.append(bytes(packed))
+            data = b"".join(rows)
+            out += struct.pack("<I", len(data)) + data + struct.pack("<256H", *map(len, rows))
+    named = b"".join(n.encode() + b"\0" for n in names)
+    return bytes(out + struct.pack("<I", len(named)) + named)
+
+
+def test_material_map_cell_by_cell():
+    rng = np.random.default_rng(3)
+    cells = np.zeros((1024, 1024), np.uint8)
+    cells[300:700, 100:900] = 1
+    cells[512:520] = rng.integers(0, 3, (8, 1024))  # rows that do not pack
+    names, read = read_material_map(material_map(cells, ["defaultmaterial", "Grass", "Tarmac"]))
+    assert names == ["defaultmaterial", "Grass", "Tarmac"] and (read == cells).all()
+    data = material_map(cells, ["defaultmaterial", "Grass"])
+    with pytest.raises(UnsupportedFrostbite, match="2 names"):
+        read_material_map(data)
+    with pytest.raises(UnsupportedFrostbite, match="do not make a side"):
+        read_material_map(struct.pack("<IH", 1024, 7) + data[6:])
+
+
+def test_a_material_has_the_colour_of_the_maps_named_after_it():
+    grass, dirt, road = np.array((0.3, 0.4, 0.2)), np.array((0.4, 0.3, 0.2)), np.array((0.3, 0.3, 0.3))
+    means = {"mp01_grasscloseup_c": grass, "mp01_soil_c": dirt, "mp01_asphaltroad": road,
+             "mp01_asphalt01": np.array((0.2, 0.27, 0.48)),  # a packed map, blue: no asphalt
+             "mp01_burnedground_dirt": np.array((0.1, 0.1, 0.1))}
+    colours = material_colours(["defaultmaterial", "Grass", "Dirt", "Tarmac", "Water_Solid", "Snow"], means, (0.5, 0.4, 0.3))
+    assert np.allclose(colours[:4], [(0.5, 0.4, 0.3), grass, dirt, road])
+    assert colours[4][2] > colours[4][0] and colours[5].min() > 0.8  # their own where no map goes by the name
+
+
+def test_bc2_ground_shows_what_it_is_made_of_and_its_water(tmp_path):
+    cells = np.ones((512, 512), np.uint8)
+    cells[:, 256:320] = 2  # a road along z, from x = 0 to 16
+    water = struct.pack("<II", 1, 4) + np.array(
+        [(0, 12, 0), (9, 12, 0), (9, 12, 9), (0, 12, 9)], "<f4").tobytes() + struct.pack("<I6I", 6, 0, 2, 1, 0, 2, 3)
+    root = bc2_install(tmp_path / "game", terrain_files=(
+        ("Terrains/mp_001/MP_001-MaterialMap.res", "TerrainMaterialMap",
+         material_map(cells, ["defaultmaterial", "Grass", "Tarmac"])),
+        ("Terrains/mp_001/MP_001.Water.Mesh.res", "WaterMesh", water)))
+    model = build_bc2_level(root, "MP_001", textures=512)
+    assert "Grass, Tarmac" in model.report["terrain"] and model.report["water"] == "2 triangles"
+    image = model.textures["ground:terrain"]
+    assert image.shape == (512, 512, 3)
+    grass, road = (np.round(np.array(MATERIAL_COLOURS[m]) * 255) for m in ("grass", "tarmac"))
+    points, uvs = np.concatenate(model.points), np.concatenate(model.uvs)
+    for part, wanted in (("ground:terrain", None), ("ground:terrain 2", grass)):
+        for i in np.unique(np.concatenate(model.parts[part])):
+            texel = model.textures[part]
+            h, w = texel.shape[:2]
+            seen = texel[int(uvs[i, 1] * h), int(uvs[i, 0] * w)]
+            here = wanted if wanted is not None else road if points[i, 0] == 0 else grass
+            assert np.abs(seen - here).max() <= 1, (part, points[i])
+    # Both triangles are seen from above, whichever way the file winds them.
+    a, b, c = points[np.concatenate(model.parts["water:water"])].transpose(1, 0, 2)
+    assert (np.cross(b - a, c - a)[:, 1] > 0).all()
+    with pytest.raises(UnsupportedFrostbite, match="do not end"):
+        read_water_mesh(water + b"\0")
 
 
 def test_bc2_level_glb_has_its_ground_textured(tmp_path):

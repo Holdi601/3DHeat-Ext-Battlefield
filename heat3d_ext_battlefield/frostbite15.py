@@ -147,15 +147,22 @@ Textures
 --------
 ITexture (PC, little-endian): see `ITEXTURE_HEADER`; `decode_itexture`
 reads its colour formats. With `--textures` the ground is drawn as a
-texture: its slope tint baked over each heightfield, flat ground in the
-median colour of the level's terrain layers (`terrain_colour`). The layers
-themselves are blended by masks and compiled shaders, which are not read.
+texture. The play area shows what it is made of, half a metre a cell: its
+TerrainMaterialMap (`read_material_map`) names each cell's material, and a
+material has the mean colour of the terrain's maps that go by its name
+(`material_colours`). The ground around it is in the colour of the play
+area's rim, tinted by slope. The layers the game itself draws are blended by
+masks and compiled shaders, which are not read.
+
+Water
+-----
+WaterMesh: the surfaces of the sea, the lakes and the rivers
+(`read_water_mesh`).
 
 Not read: the placed meshes' textures (a mesh's shaders name them, and the
 shaders are compiled into the level's `shaders/dx9_single.res`, which is not
 read; the vertex layout past the position is the shader's too, so texture
-coordinates are not found reliably), water (`WaterMesh`), terrain materials,
-destruction states. The level's report says which.
+coordinates are not found reliably), destruction states. The level's report says which.
 """
 
 from __future__ import annotations
@@ -746,6 +753,30 @@ def heightfield_mesh(field_: Heightfield, max_side: int = GROUND_MAX) -> tuple[n
     return points, faces
 
 
+def read_water_mesh(data: bytes, name: str = "water") -> tuple[np.ndarray, np.ndarray]:
+    """A WaterMesh resource (`<terrain>.Water.Mesh`): the surfaces of a level's sea, lakes and rivers. u32 1, u32
+    vertex count, the vertices (three f32 in the level's coordinates), u32 index count and the triangles (u32), which
+    end the resource."""
+    if len(data) < 12:
+        raise UnsupportedFrostbite(f"{name}: too short for a water mesh")
+    version, count = struct.unpack_from("<II", data, 0)
+    at = 8 + 12 * count
+    if version != 1 or at + 4 > len(data):
+        raise UnsupportedFrostbite(f"{name}: not a water mesh this reads")
+    (indices,) = struct.unpack_from("<I", data, at)
+    if at + 4 + 4 * indices != len(data) or indices % 3:
+        raise UnsupportedFrostbite(f"{name}: {indices} indices do not end the resource")
+    points = np.frombuffer(data, "<f4", 3 * count, 8).reshape(-1, 3).copy()
+    faces = np.frombuffer(data, "<u4", indices, at + 4).reshape(-1, 3).astype(np.int64)
+    if len(faces) and faces.max() >= count or not np.isfinite(points).all():
+        raise UnsupportedFrostbite(f"{name}: its triangles name vertices it does not have")
+    # Seen from above; some are wound the other way.
+    a, b, c = points[faces].transpose(1, 0, 2)
+    down = np.cross(b - a, c - a)[:, 1] < 0
+    faces[down] = faces[down][:, ::-1]
+    return points, faces
+
+
 # ---------------------------------------------------------------------------
 # Textures
 
@@ -822,18 +853,127 @@ NOT_TERRAIN_COLOUR = re.compile(r"_(n|nm|s|rgbm|ocrgb)$|mask|ambientocclusion|sk
 COLOUR_FORMATS = (0, 1, 2)
 
 
+#: A TerrainMaterialMap resource (`<terrain>-MaterialMap`): which material the ground is of, for the central
+#: heightfield, half a metre a cell. u32 side (4096 or 2048), u16 block count; then the blocks, 512 x 256 cells each,
+#: row by row along x and then z: u32 byte count of the packed rows, the rows, and 256 u16 with each row's packed
+#: size. A row is 256 bytes, two cells a byte, the lower four bits first; two equal bytes one after the other are
+#: followed by a count, how many more of them come but one. After the blocks u32 byte count and the materials' names,
+#: each ended by a zero byte. Checked: every row of 30 terrains comes to 256 bytes and the blocks end where the names
+#: start; laid along x and z like the heights (and no other way of the eight) the water lies lowest, the tarmac
+#: flattest and the rock steepest (Harvest Day, Vietnam's MP_005).
+BLOCK_WIDE, BLOCK_HIGH = 512, 256
+
+
+def read_material_map(data: bytes, name: str = "material map") -> tuple[list[str], np.ndarray]:
+    """The materials' names and, for each cell, the material's number (rows along z, columns along x)."""
+    if len(data) < 10:
+        raise UnsupportedFrostbite(f"{name}: too short for a material map")
+    side, blocks = struct.unpack_from("<IH", data, 0)
+    wide, high = side // BLOCK_WIDE, side // BLOCK_HIGH
+    if not 512 <= side <= 16384 or side % BLOCK_WIDE or blocks != wide * high:
+        raise UnsupportedFrostbite(f"{name}: {blocks} blocks do not make a side of {side}")
+    rows = np.empty((blocks * BLOCK_HIGH, BLOCK_WIDE // 2), np.uint8)
+    at = 6
+    for block in range(blocks):
+        (size,) = struct.unpack_from("<I", data, at)
+        packed = data[at + 4 : at + 4 + size]
+        sizes = struct.unpack_from(f"<{BLOCK_HIGH}H", data, at + 4 + size)
+        at += 4 + size + 2 * BLOCK_HIGH
+        if sum(sizes) != size:
+            raise UnsupportedFrostbite(f"{name}: a block's rows are not as long as it says")
+        start = 0
+        for r, length in enumerate(sizes):
+            row, i, end = bytearray(), start, start + length
+            while i < end:
+                if i + 2 < end and packed[i + 1] == packed[i]:
+                    row += packed[i : i + 1] * (packed[i + 2] + 1)
+                    i += 3
+                else:
+                    row.append(packed[i])
+                    i += 1
+            if len(row) != BLOCK_WIDE // 2:
+                raise UnsupportedFrostbite(f"{name}: a row of {2 * len(row)} cells, not {BLOCK_WIDE}")
+            rows[block * BLOCK_HIGH + r] = row
+            start = end
+    (size,) = struct.unpack_from("<I", data, at)
+    names = [n.decode("latin-1") for n in data[at + 4 : at + 4 + size].split(b"\0") if n]
+    cells = np.stack([rows & 15, rows >> 4], 2).reshape(high, wide, BLOCK_HIGH, BLOCK_WIDE)
+    cells = cells.transpose(0, 2, 1, 3).reshape(side, side)
+    if not names or cells.max() >= len(names):
+        raise UnsupportedFrostbite(f"{name}: cells of material {cells.max()}, but {len(names)} names")
+    return names, cells
+
+
+#: Which of a terrain's colour maps show a material: the first pattern that some of them match. The game's own choice
+#: is in its compiled shaders.
+MATERIAL_MAPS = {
+    "tarmac": ("asph|apsh|asp_?road", "concrete|cobble"),
+    "concrete": ("concrete|tiles", "asph|apsh|asp_?road", "gravel|rubble"),
+    "gravel": ("gravel(?!rock)", "stones|rubble", "dirt|soil"),
+    "sand": ("sand|dunes", "gravel", "dirt|soil"),
+    "dirt": ("dirt|soil", "mud", "gravel"),
+    "mud": ("mud", "dirt|soil"),
+    "grass": ("grass(?!_?mud)", "jungle", "moss"),
+    "field": ("field", "grass", "dirt|soil"),
+    "forest": ("forest|jungle|leaf|leaves", "moss", "grass"),
+    "jungle": ("jungle", "forest|leaf|leaves", "grass"),
+    "rock": ("cliff|rock|mountain", "stone"),
+    "stone": ("cliff|rock|mountain", "stone"),
+    "snow": ("snow(?!_?road|_?grass)", "snow"),
+    "seabed": ("river|waterbed|seafloor", "mud", "sand", "gravel"),
+}
+#: Of those never: what lies on the ground here and there, or stands for what is far away.
+NOT_A_MATERIAL = re.compile(r"distan|far|backdrop|surround|decal|trash|burn|scorch|occ|sharp|track|variation", re.I)
+#: Where no colour map goes by a material's name. Water has its own always: its surface is not read.
+MATERIAL_COLOURS = {
+    "tarmac": (0.33, 0.33, 0.33), "concrete": (0.50, 0.49, 0.46), "gravel": (0.47, 0.43, 0.36),
+    "sand": (0.66, 0.57, 0.43), "dirt": (0.42, 0.34, 0.25), "mud": (0.34, 0.28, 0.21), "grass": (0.34, 0.37, 0.20),
+    "field": (0.50, 0.45, 0.27), "forest": (0.29, 0.30, 0.18), "jungle": (0.26, 0.29, 0.16),
+    "rock": (0.47, 0.46, 0.44), "stone": (0.47, 0.46, 0.44), "snow": (0.86, 0.88, 0.92), "seabed": (0.38, 0.36, 0.28),
+    "water": (0.20, 0.27, 0.29),
+}
+
+
+def material_colours(names: list[str], means: dict[str, np.ndarray], flat) -> np.ndarray:
+    """The colour (sRGB, 0 to 1) of each material of a material map: the median of the mean colours of the colour maps
+    its name goes with (`MATERIAL_MAPS`; `means` by the maps' names), `MATERIAL_COLOURS` without one, the ground's
+    `flat` colour for a material not known."""
+    # A clearly blue one is no ground: a mask or a packed map named like a colour map (Panama Canal's asphalt).
+    usable = {n: c for n, c in means.items() if not NOT_A_MATERIAL.search(n) and c[2] - max(c[0], c[1]) < 0.06}
+    out = []
+    for name in names:
+        key = name.lower().split("_")[0]
+        colour = None
+        for pattern in MATERIAL_MAPS.get(key, ()):
+            hits = [c for n, c in usable.items() if re.search(pattern, n, re.I)]
+            if hits:
+                colour = np.median(np.array(hits), 0)
+                break
+        if colour is None:
+            colour = MATERIAL_COLOURS.get(key, flat or MATERIAL_COLOURS["gravel"])
+        out.append(np.array(colour, np.float32))
+    return np.array(out, np.float32)
+
+
 def terrain_colour(files, folder: str, side: int = 64) -> tuple[float, float, float] | None:
     """
-    The colour of a level's ground: the median of the mean colours of its terrain layers' colour maps (the maps in
-    `folder`, the terrain's `textures`, of a colour format and not `NOT_TERRAIN_COLOUR`; named `_c` on some levels,
-    not on others), each decoded no larger than `side`; None without one. The game paints its ground from these
-    layers through masks and compiled shaders that are not read, so the level's ground gets their colour, tinted
-    by slope.
+    The colour of a level's ground where nothing says what it is made of: the median of its terrain layers' mean
+    colours (`layer_colours`); None without one.
+    """
+    means = layer_colours(files, folder, side)
+    return tuple(float(c) for c in np.median(np.array(list(means.values())), 0)) if means else None
+
+
+def layer_colours(files, folder: str, side: int = 64) -> dict[str, np.ndarray]:
+    """
+    The mean colour of each of a terrain's layers, by the name of its colour map: the maps in `folder`, the terrain's
+    `textures`, of a colour format and not `NOT_TERRAIN_COLOUR` (named `_c` on some levels, not on others), each
+    decoded no larger than `side`.
     """
     items = [(a, e) for a, e in files.with_prefix(folder, "ITexture")
              if "/" not in _norm(e.path)[len(_norm(folder)):].strip("/")
              and not NOT_TERRAIN_COLOUR.search(_stem(_norm(e.path)).rsplit("/", 1)[-1])]
-    means = []
+    means = {}
     for (_archive, entry), data in zip(items, files.read(items)):
         try:
             texture = read_itexture(data, entry.path)
@@ -842,10 +982,8 @@ def terrain_colour(files, folder: str, side: int = 64) -> tuple[float, float, fl
             pixels = decode_itexture(texture, side)
         except (UnsupportedFrostbite, ValueError, struct.error):
             continue
-        means.append(pixels[..., :3].reshape(-1, 3).mean(0) / 255.0)
-    if not means:
-        return None
-    return tuple(float(c) for c in np.median(np.array(means), 0))
+        means[_stem(_norm(entry.path)).rsplit("/", 1)[-1]] = pixels[..., :3].reshape(-1, 3).mean(0) / 255.0
+    return means
 
 
 # ---------------------------------------------------------------------------
@@ -1480,15 +1618,43 @@ def terrain_fields(files: Bc2Files, placed: Bc2Placed | None, report: dict) -> l
     return sorted(fields, key=lambda f: -f.side)
 
 
-def painted_heightfield(f: Heightfield, points: np.ndarray, flat=None) -> tuple[str, np.ndarray, np.ndarray]:
+def ground_materials(files, placed, main: Heightfield) -> tuple[list[str], np.ndarray] | None:
+    """The central heightfield's material map (`read_material_map`), or None without one that can be read."""
+    if placed is None or placed.terrain is None:
+        return None
+    items = files.with_prefix(f"{placed.terrain[0]}-materialmap", "TerrainMaterialMap")[:1]
+    for (_archive, entry), data in zip(items, files.read(items)):
+        try:
+            names, cells = read_material_map(data, entry.path)
+        except (UnsupportedFrostbite, struct.error, ValueError):
+            return None
+        if cells.shape[0] % main.side == 0:
+            return names, cells
+    return None
+
+
+def painted_heightfield(f: Heightfield, points: np.ndarray, flat=None, cells=None,
+                        colours=None) -> tuple[str, np.ndarray, np.ndarray]:
     """
     (part, image, uvs) for a heightfield's mesh (`heightfield_mesh`): its slope tint baked into a colour map
     (`legacylevel.baked_colour_map`, flat ground in `flat`), laid over it as the other Battlefield games lay their
-    ground's. Drawn by vertex colours alone, the viewer showed the ground white.
+    ground's. Drawn by vertex colours alone, the viewer showed the ground white. With `cells` (`ground_materials`)
+    each cell is in its material's colour of `colours`, as fine as the map is, shaded by the slope.
     """
-    from .legacylevel import baked_colour_map
+    from .legacylevel import _normals_y, baked_colour_map
 
-    rgb, x0, z0, s = baked_colour_map(f.heights.astype(np.float32), float(f.lo[0]), float(f.lo[2]), f.spacing, flat)
+    x0, z0, s = float(f.lo[0]), float(f.lo[2]), f.spacing
+    if cells is not None:
+        k = cells.shape[0] // f.side
+        # Steeper ground a little darker, so that the relief is still seen where the ground is all of one material.
+        shade = 0.72 + 0.28 * np.clip(_normals_y(f.heights.astype(np.float32), s), 0, 1) ** 2
+        rgb = colours[cells] * np.repeat(np.repeat(shade, k, 0), k, 1)[..., None]
+        rgb = np.clip(np.round(rgb * 255), 0, 255).astype(np.uint8)
+        s /= k
+        # A cell is painted round its sample, the first of each k; `u` below has texel 0 at x0.
+        x0, z0 = x0 - s * (k - 1) / 2, z0 - s * (k - 1) / 2
+    else:
+        rgb, x0, z0, s = baked_colour_map(f.heights.astype(np.float32), x0, z0, s, flat)
     h, w = rgb.shape[:2]
     u = ((points[:, 0] - x0) / s + 0.5) / w
     v = ((points[:, 2] - z0) / s + 0.5) / h
@@ -1523,7 +1689,6 @@ def build_bc2_level(install, name: str, textures: int = 0, budget: int = BUDGET,
     if textures:
         report["colour maps"] = ("the placed meshes' are not read (their shaders name them, and the shaders are "
                                  "compiled); flat colours by kind")
-    report["water"] = "not read (WaterMesh is not implemented)"
 
     problems = []
     placed = None
@@ -1608,16 +1773,23 @@ def build_bc2_level(install, name: str, textures: int = 0, budget: int = BUDGET,
     # Terrain.
     fields = terrain_fields(files, placed, report)
     if fields:
-        flat = None
+        flat = ground = colours = None
         if textures:
             folder = placed.terrain[0].rsplit("/", 1)[0] if placed is not None and placed.terrain else "terrains"
             flat = terrain_colour(files, f"{folder}/textures/")
+            ground = ground_materials(files, placed, fields[0])
+            if ground is not None:
+                colours = material_colours(ground[0], layer_colours(files, f"{folder}/textures/"), flat)
+                # The rings round the play area carry on in what its rim is mostly made of.
+                cells = ground[1]
+                rim = np.concatenate([cells[0], cells[-1], cells[:, 0], cells[:, -1]])
+                flat = tuple(float(c) for c in colours[np.bincount(rim).argmax()])
         for n, f in enumerate(fields):
             points, faces = heightfield_mesh(f)
             if not textures:
                 model.add("ground:terrain", points, faces, np.array(COLOURS["ground:terrain"], np.float32))
                 continue
-            part, image, uvs = painted_heightfield(f, points, flat)
+            part, image, uvs = painted_heightfield(f, points, flat, ground[1] if ground and n == 0 else None, colours)
             part = part if n == 0 else f"{part} {n + 1}"
             model.textures[part] = image
             model.add(part, points, faces, np.array(flat or COLOURS["ground:terrain"], np.float32), uvs)
@@ -1625,11 +1797,25 @@ def build_bc2_level(install, name: str, textures: int = 0, budget: int = BUDGET,
         model.heightfield = (main.heights, float(main.lo[0]), float(main.lo[2]), main.spacing)
         report["terrain"] = f"{len(fields)} heightfields, the finest {main.side}x{main.side} at {main.spacing:g} m"
         if textures:
-            report["terrain"] += (", tinted by slope as a texture, in the colour of the level's terrain layers"
+            report["terrain"] += (f", coloured by its material map ({', '.join(ground[0][1:])})" if ground else
+                                  ", tinted by slope as a texture, in the colour of the level's terrain layers"
                                   if flat else ", tinted by slope as a texture (no terrain layer's colour map read)")
     else:
         problems.append("no TerrainHeightfield resource in the level's archives")
         report["terrain"] = "none"
+    water = 0
+    if placed is not None and placed.terrain is not None:
+        items = files.with_prefix(f"{placed.terrain[0]}.water.mesh", "WaterMesh")[:1]
+        for (_archive, entry), data in zip(items, files.read(items)):
+            try:
+                points, faces = read_water_mesh(data, entry.path)
+            except (UnsupportedFrostbite, struct.error, ValueError) as exc:
+                report["water"] = f"not read ({exc})"
+                continue
+            if len(faces):
+                model.add("water:water", points, faces, np.array(COLOURS["water:water"], np.float32))
+                water += len(faces)
+    report.setdefault("water", f"{water} triangles" if water else "none")
     if files.unreadable:
         report["partitions not read"] = len(files.unreadable)
     if not model.parts:
