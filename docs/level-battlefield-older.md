@@ -119,8 +119,10 @@ much. 3DHeat lays them over each other the same way, in one picture:
   (`legacymasks.py`). Every mask page's edge is checked against its
   neighbour's; when they do not fit, the masks are not used.
 - **The colour map**, where a level has one, is the ground's colour in
-  Battlefield 1, V and 3 (Battlefield 3 leaves places unpainted: there the
-  layers show) and a tint over the layers in Battlefield 4.
+  Battlefield 3 and most levels of Battlefield 1 and V, and a tint over the
+  layers in Battlefield 4 and the others (told by how much of it is plain
+  grey). Where it is unpainted, or holds paints instead of colours as it does
+  in the play area of a few levels, the layers show.
 - **Roads, tracks and marks** are triangles laid on the ground, each with a
   shader graph that names its maps (`legacydecals.py`).
 

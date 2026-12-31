@@ -744,6 +744,8 @@ BLACK = 3
 #: these at 0 to 1 and 2 to 8; other bytes read as one at 37 and more.
 SEAM_AGREES = 1.0
 PARENT_AGREES = 8.0
+#: From this difference on the page above says that the bytes are no colours, whatever the neighbours' edges are.
+PARENT_REFUSES = 45.0
 
 
 def _bc3_rgb(data: bytes, side: int, block: int = 16) -> np.ndarray:
@@ -773,6 +775,17 @@ def _colour_agrees(pages: dict, key) -> bool:
     d, ix, iz = key
     a = pages[key].astype(np.float32)
     b, n = COLOUR_BORDER, COLOUR_SIDE - 2 * COLOUR_BORDER
+    h = n // 2
+
+    def off_by(child, ckey, parent):
+        q = parent[b:-b, b:-b][h * (ckey[2] & 1) : h * (ckey[2] & 1) + h, h * (ckey[1] & 1) : h * (ckey[1] & 1) + h]
+        small = child[b:-b, b:-b].astype(np.float32).reshape(h, 2, h, 2, 3).mean((1, 3))
+        return np.abs(small - q).mean()
+
+    above = pages.get((d - 1, ix >> 1, iz >> 1))
+    above = off_by(a, key, above.astype(np.float32)) if above is not None else None
+    if above is not None and above > PARENT_REFUSES:
+        return False
     for dx, dz in ((1, 0), (-1, 0), (0, 1), (0, -1)):
         other = pages.get((d, ix + dx, iz + dz))
         if other is None:
@@ -785,18 +798,10 @@ def _colour_agrees(pages: dict, key) -> bool:
         # Two black edges say nothing: other bytes read as a page have them too.
         if np.abs(mine - theirs).mean() <= SEAM_AGREES and mine.max() > BLACK:
             return True
-    h = n // 2
-
-    def halved_matches(child, ckey, parent):
-        q = parent[b:-b, b:-b][h * (ckey[2] & 1) : h * (ckey[2] & 1) + h, h * (ckey[1] & 1) : h * (ckey[1] & 1) + h]
-        small = child[b:-b, b:-b].astype(np.float32).reshape(h, 2, h, 2, 3).mean((1, 3))
-        return np.abs(small - q).mean() <= PARENT_AGREES
-
-    parent = pages.get((d - 1, ix >> 1, iz >> 1))
-    if parent is not None and halved_matches(a, key, parent.astype(np.float32)):
+    if above is not None and above <= PARENT_AGREES:
         return True
     kids = [(d + 1, 2 * ix + p, 2 * iz + q) for p in (0, 1) for q in (0, 1)]
-    return any(k in pages and halved_matches(pages[k], k, a) for k in kids)
+    return any(k in pages and off_by(pages[k], k, a) <= PARENT_AGREES for k in kids)
 
 
 def is_ground_colour(rgb: np.ndarray) -> bool:
@@ -904,8 +909,8 @@ NEUTRAL = 128
 
 
 def _filling(layers: np.ndarray, covered: np.ndarray, mean: np.ndarray) -> np.ndarray:
-    """The layers' colours where the colour map is unpainted. Where the map paints most of the ground they are brought to
-    its shade: a level's map stops at an edge far out, and beyond it the ground was a pale stripe."""
+    """The layers' colours where the colour map is unpainted. Where the map paints most of the ground they are brought
+    to its shade: a level's map stops at an edge far out, and beyond it the ground was a pale stripe."""
     out = layers[~covered]
     if covered.mean() > 0.5:
         shade = np.clip(mean / np.maximum(layers[covered].mean(0), 1), 0.5, 1.5)
@@ -939,7 +944,8 @@ def is_tint(rgb: np.ndarray) -> bool:
 def without_paints(colour_map, layers):
     """
     A colour map with the ground's layers where it holds a map of paints: in some levels of Battlefield 1 and V the
-    picture from the air stops at the play area, and inside it the same texels say which paint lies where.
+    picture from the air stops at the play area, and inside it the same texels say which paint lies where; other maps
+    are black where nothing is painted.
     """
     from PIL import Image
 
@@ -947,7 +953,9 @@ def without_paints(colour_map, layers):
     n, b = rgb.shape[0], PAINT_BLOCK
     if n % b:
         return colour_map
-    paints = mask_colours(rgb.astype(np.int16)).reshape(n // b, b, n // b, b).mean((1, 3)) >= PAINT_SHARE
+    share = lambda which: which.reshape(n // b, b, n // b, b).mean((1, 3))
+    # Black is ground no one painted (the sea off Battlefield 1's beaches).
+    paints = (share(mask_colours(rgb.astype(np.int16))) >= PAINT_SHARE) | (share(rgb.max(2) <= BLACK) > 0.5)
     if not paints.any():
         return colour_map
     # Three blocks more on every side, then a soft edge.

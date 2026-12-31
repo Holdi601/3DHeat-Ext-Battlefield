@@ -157,8 +157,9 @@ def paint_layers(masks, colours: dict[int, tuple[float, float, float]], under, s
     rows = np.round((square[1] + (np.arange(n) + 0.5) * spacing - uz) / us).astype(np.int64).clip(0, lower.shape[0] - 1)
     if steep is not None:
         slope, sx, sz, ss = steep
-        slope_cols = np.round((square[0] + (np.arange(n) + 0.5) * spacing - sx) / ss).astype(np.int64).clip(0, slope.shape[1] - 1)
-        slope_rows = np.round((square[1] + (np.arange(n) + 0.5) * spacing - sz) / ss).astype(np.int64).clip(0, slope.shape[0] - 1)
+        at = (np.arange(n) + 0.5) * spacing
+        slope_cols = np.round((square[0] + at - sx) / ss).astype(np.int64).clip(0, slope.shape[1] - 1)
+        slope_rows = np.round((square[1] + at - sz) / ss).astype(np.int64).clip(0, slope.shape[0] - 1)
     for top in range(0, n, STRIP):
         here = min(STRIP, n - top)
         strip = lower[np.ix_(rows[top : top + here], cols)][..., :3].astype(np.float32) / 255.0
