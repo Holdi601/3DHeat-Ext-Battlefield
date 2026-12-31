@@ -6,6 +6,10 @@
   Vietnam and Bad Company 2 come with several versions of most objects, coarser ones for the distance. 3DHeat now
   uses those instead of simplified ones of its own, and changes from one to the next where the game does.
 - **Extract your maps again to get this.** The program offers it by itself.
+- **Coming from 0.12.0 or older:** updating inside the old program does not work on Windows. Close it, click the
+  file that ends in `windows-x64.zip` under **Assets** on this page, unpack it into a new folder and start it from
+  there. Your settings stay. You do this only once: after that, updates install themselves. If you use the 3DHeat
+  app, it updates its tools for you.
 
 ### Details
 
