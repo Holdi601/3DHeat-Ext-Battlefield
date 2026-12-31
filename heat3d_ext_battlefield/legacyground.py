@@ -1,0 +1,220 @@
+"""
+The ground's colours in Battlefield 3, 4, 1 and V where the game keeps no colour map of it: its surface layers laid
+over each other by their masks, then the roads and marks.
+
+The engine draws the ground with shader graphs it compiles for every mix of layers a place has, named for them:
+`<terrain>__0mv_3mv_4mv__2d__0` draws layers 0, 3 and 4 as they are seen from afar, `...__3d__0` near by. The names
+of the maps each samples are in the shader database (`shaderdb`). Which map is whose follows from all the mixes
+together: a map belongs to the layers without which no mix has it (`layer_maps`); on the levels checked this leaves
+no map unexplained, and the masks agree with the names (a layer whose maps are grass is painted as fields, one with
+forest seen from above over the hills around).
+
+Each layer is drawn in the mean colour of its colour maps, layer over layer in their order, as the masks say
+(`legacymasks`). The graphs also tint, vary and slope-blend their maps by constants inside the compiled shaders, which
+are not read; a layer that samples no map of its own leaves what lies under it.
+"""
+
+from __future__ import annotations
+
+import re
+
+import numpy as np
+
+from .frostbite import UnsupportedFrostbite
+
+MIX = re.compile(r"__((?:\d+m[a-z]*_)*\d+m[a-z]*)__(2d|3d)(?:__d)?__\d+$")
+#: A colour map's name; one level pack ends its own with the level's.
+COLOUR_MAP = re.compile(r"_(d|cs|c|ca|cu)(_xp\d+_\d+)?$")
+#: Layers the shader scatters over the ones below rather than covering them: their masks say where, whole, and noise
+#: inside the shader how much. Drawn at `SCATTERED` of their mask.
+SCATTER = re.compile(r"soot|burnt|ashes|footprint|tracks")
+SCATTERED = 0.5
+#: Texels a side of the ground picture at most, and rows painted at a time.
+LARGEST = 4096
+STRIP = 512
+
+
+def layer_maps(mixes: list[tuple[frozenset[int], list[str]]]) -> dict[int, list[str]]:
+    """
+    Which maps each layer samples, from (the layers of a mix, the maps its graph samples). A map is a layer's when
+    every mix with the layer has it, and at least one that has it holds no other layer that could account for it.
+    """
+    layers = sorted({k for mix, _ in mixes for k in mix})
+    out: dict[int, list[str]] = {}
+    for texture in dict.fromkeys(t for _, maps in mixes for t in maps):
+        may = {k for k in layers if all(texture in maps for mix, maps in mixes if k in mix)}
+        for k in sorted(may):
+            if any(k in mix and not (mix & may) - {k} for mix, _ in mixes):
+                out.setdefault(k, []).append(texture)
+    return out
+
+
+def terrain_mixes(names, database, kind: str) -> list[tuple[frozenset[int], list[str]]]:
+    """The mixes of layers the level has a graph of that kind for (`2d` far, `3d` near), with their maps."""
+    out = []
+    for name in names:
+        m = MIX.search(name.lower())
+        if m and m.group(2) == kind and name in database:
+            layers = frozenset(int(re.match(r"\d+", part).group()) for part in m.group(1).split("_"))
+            out.append((layers, database.textures(name)))
+    return out
+
+
+def mean_colour(image: np.ndarray) -> np.ndarray:
+    """
+    A colour map's mean (0..1). Some keep a height or gloss in blue and the ground's lightness in the other two
+    (asphalt 132, 104, 17; snow 174, 161, 38; asphalt 92, 87, 234): those give a grey.
+    """
+    r, g, b = image.reshape(-1, 3).mean(axis=0) / 255.0
+    if b < 0.3 * min(r, g) or b > 1.8 * max(r, g):
+        r = g = b = (r + g) / 2
+    return np.array([r, g, b])
+
+
+def scattered_layers(names, database) -> set[int]:
+    """The layers with a colour map of something scattered (`SCATTER`)."""
+    out = set()
+    for layer, maps in layer_maps(terrain_mixes(names, database, "2d")).items():
+        own = [t.rsplit("/", 1)[-1] for t in maps if COLOUR_MAP.search(t)]
+        if own and any(SCATTER.search(t) for t in own):
+            out.add(layer)
+    return out
+
+
+def layer_colours(names, database, image) -> dict[int, tuple[float, float, float]]:
+    """Each layer's mean colour (0..1), from its colour maps as seen from afar, else near by. `image(name)` gives a
+    small picture of a texture (8-bit RGB) or None."""
+    out: dict[int, tuple[float, float, float]] = {}
+    for kind in ("2d", "3d"):
+        for layer, maps in layer_maps(terrain_mixes(names, database, kind)).items():
+            if layer in out:
+                continue
+            found = [mean_colour(p) for t in maps
+                     if COLOUR_MAP.search(t) and (p := image(t)) is not None]
+            if found:
+                out[layer] = tuple(float(v) for v in np.mean(found, axis=0))
+    return out
+
+
+def paint_layers(masks, colours: dict[int, tuple[float, float, float]], under, square, largest: int = LARGEST,
+                 scattered=frozenset()):
+    """
+    The ground picture `(rgb, x0, z0, spacing)`, texel (r, c) centred on x0 + c x spacing, z0 + r x spacing. `under`
+    is a picture of the same kind, drawn where no layer with a colour lies.
+    """
+    side = square[2] - square[0]
+    finest = min((box[2] - box[0] for tiles in masks.tiles.values() for _d, box, _i in tiles), default=side) / 64
+    spacing = finest
+    while side / spacing > largest:
+        spacing *= 2
+    n = int(round(side / spacing))
+    rgb = np.empty((n, n, 3), np.uint8)
+    lower, ux, uz, us = under
+    cols = np.round((square[0] + (np.arange(n) + 0.5) * spacing - ux) / us).astype(np.int64).clip(0, lower.shape[1] - 1)
+    rows = np.round((square[1] + (np.arange(n) + 0.5) * spacing - uz) / us).astype(np.int64).clip(0, lower.shape[0] - 1)
+    for top in range(0, n, STRIP):
+        here = min(STRIP, n - top)
+        strip = lower[np.ix_(rows[top : top + here], cols)][..., :3].astype(np.float32) / 255.0
+        for layer in sorted(colours):
+            if layer not in masks.tiles:
+                continue
+            much = masks.raster(layer, (square[0], square[1] + top * spacing), spacing, (here, n))
+            much = np.nan_to_num(much, nan=0.0)[..., None] * (SCATTERED if layer in scattered else 1.0)
+            strip += (np.asarray(colours[layer], np.float32) - strip) * much
+        rgb[top : top + here] = np.clip(np.round(strip * 255), 0, 255)
+    return rgb, square[0] + spacing / 2, square[1] + spacing / 2, spacing
+
+
+def lay_marks(picture, decals, layers) -> tuple:
+    """The picture with the roads and marks on it."""
+    from .frostbitedecals import bake
+
+    rgb, x0, z0, spacing = picture
+    out = rgb.copy()
+    # `bake` works in floats: in strips, each with the marks that touch it, to keep a 4096 picture in memory.
+    v = decals.vertices
+    for top in range(0, rgb.shape[0], STRIP):
+        strip = rgb[top : top + STRIP]
+        low, high = z0 + (top - 1) * spacing, z0 + (top + len(strip)) * spacing
+        some = [layer if layer is not None and batch.triangles and
+                v["z"][batch.first : batch.first + 3 * batch.triangles].max() >= low and
+                v["z"][batch.first : batch.first + 3 * batch.triangles].min() <= high else None
+                for batch, layer in zip(decals.batches, layers)]
+        if not any(layer is not None for layer in some):
+            continue
+        baked = bake(decals, some, strip.astype(np.float32) / 255.0,
+                     (x0 - spacing / 2, z0 + (top - 0.5) * spacing), spacing)
+        out[top : top + STRIP] = np.clip(np.round(baked * 255), 0, 255)
+    return out, x0, z0, spacing
+
+
+class Ground:
+    """What a level's files say about the look of its ground: the layers' colours and masks, the marks."""
+
+    def __init__(self, install, level: str, files):
+        from . import legacydecals, legacymasks, shaderdb
+        from .legacyterrain import _streaming_tree, chunk_table, read_tree
+        from .legacytexture import texture_image
+
+        self.notes: list[str] = []
+        self.masks = None
+        self.colours: dict[int, tuple[float, float, float]] = {}
+        self.scattered: set[int] = set()
+        self.decals = None
+        self.mark_layers: list = []
+        generation = install.generation
+        databases = [e for e in files.res.values() if e.res_type == shaderdb.SHADER_DATABASE]
+        if not databases:
+            return
+        database = shaderdb.ShaderDatabase(install.payload(databases[0]), generation)
+        pictures: dict[tuple[str, int], np.ndarray | None] = {}
+
+        def image(name: str, side: int = 64):
+            if (name, side) not in pictures:
+                try:
+                    pictures[name, side] = texture_image(install, files.res, files.chunks, generation, name, side)[..., :3]
+                except (UnsupportedFrostbite, ValueError, KeyError, OSError):
+                    pictures[name, side] = None
+            return pictures[name, side]
+
+        res, own = _streaming_tree(install, level)
+        tree = read_tree(res, level, generation)
+        self.square = tree.square
+        table = chunk_table(install)
+
+        def chunk(guid: bytes):
+            data = table.get(guid) if guid in table else None
+            return install.payload(own[guid]) if data is None and guid in own else data
+
+        try:
+            self.masks = legacymasks.read_masks(tree, res, chunk, generation)
+        except UnsupportedFrostbite as exc:
+            self.notes.append(str(exc))
+        if self.masks is not None:
+            self.colours = layer_colours(files.ebx, database, image)
+            self.scattered = scattered_layers(files.ebx, database)
+        for entry in files.res.values():
+            if entry.res_type != legacydecals.TERRAIN_DECALS:
+                continue
+            try:
+                self.decals, graphs = legacydecals.read_decals(install.payload(entry), generation, entry.name)
+            except UnsupportedFrostbite as exc:
+                self.notes.append(str(exc))
+                continue
+            small = lambda name: image(name, legacydecals.MAP_SIDE)
+            drawn = {g: legacydecals.graph_layer(g, database.textures(g), small) for g in dict.fromkeys(graphs)}
+            self.mark_layers = [drawn[g] for g in graphs]
+            break
+
+    @property
+    def layered(self) -> bool:
+        return self.masks is not None and any(k in self.masks.tiles for k in self.colours)
+
+    def picture(self, under):
+        """The layers over `under`; without layers `under` itself."""
+        return paint_layers(self.masks, self.colours, under, self.square, scattered=self.scattered) if self.layered else under
+
+    def with_marks(self, picture):
+        if self.decals is None or not any(layer is not None for layer in self.mark_layers):
+            return picture
+        return lay_marks(picture, self.decals, self.mark_layers)

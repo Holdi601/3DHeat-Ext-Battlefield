@@ -482,23 +482,67 @@ def baked_colour_map(heights: np.ndarray, x0: float, z0: float, spacing: float, 
     return np.ascontiguousarray(rgb), x0, z0, s
 
 
+def _laid_ground(install, level: str, files, heights, x0, z0, spacing, flat_colour, report):
+    """The ground's picture and the words for it: the game's colour map, else its layers by their masks (`legacyground`;
+    Battlefield 4 has both, its map tints the layers), with the roads and marks on it. None and the reason when the
+    files hold neither."""
+    from . import legacyground
+    from .legacyterrain import read_colormap, tinted
+
+    try:
+        ground = legacyground.Ground(install, level, files) if files is not None else None
+    except (UnsupportedFrostbite, ValueError, IndexError, KeyError, OSError) as exc:
+        report["ground layers"] = f"not read ({exc})"
+        ground = None
+    if ground is not None and ground.notes:
+        report["ground layers"] = "; ".join(ground.notes)
+    layers = None
+    if ground is not None and ground.layered:
+        layers = ground.picture(baked_colour_map(heights, x0, z0, spacing, flat_colour))
+    try:
+        colour_map = read_colormap(install, level, max_size=4096, under=layers)
+    except (UnsupportedFrostbite, ValueError, IndexError):
+        colour_map = None
+    said = []
+    if install.generation == "bf4" and colour_map is not None:
+        picture = tinted(layers or baked_colour_map(heights, x0, z0, spacing, flat_colour), colour_map)
+        said += (["layers"] if layers else []) + ["colour map"]
+    elif colour_map is not None:
+        rgb, mx, mz, step = colour_map
+        picture = (rgb, mx + step / 2, mz + step / 2, step)
+        said.append("colour map")
+    elif layers is not None:
+        picture = layers
+        said.append("layers")
+    else:
+        picture = None
+    if ground is not None and ground.decals is not None:
+        if picture is None:
+            picture = baked_colour_map(heights, x0, z0, spacing, flat_colour)
+        marked = ground.with_marks(picture)
+        if marked is not picture:
+            picture = marked
+            said.append("roads")
+        elif not said:
+            picture = None
+    return picture, " and ".join(said)
+
+
 def terrain(install, level: str, play: tuple[float, float, float, float] | None, report, textured: bool = False,
-            flat_colour=None):
+            flat_colour=None, files=None):
     """(points, faces, colours, heightfield, painted) of the ground, or None when the level has no terrain.
     `painted` is None, or with `textured` (image, uvs, faces inside the map): the colour map as one texture over the
     ground, the faces whose corners all lie on it; a terrain without a colour map gets its slope tint baked into one
-    (`baked_colour_map`). `flat_colour`: the colour of its flat ground (default `COLOURS`)."""
-    from .legacyterrain import read_colormap, read_heightfield
+    (`baked_colour_map`). `flat_colour`: the colour of its flat ground (default `COLOURS`). `files`: the level's
+    files, for the layers and roads of its ground."""
+    from .legacyterrain import read_heightfield
 
     try:
         heights, x0, z0, spacing = read_heightfield(install, level, max_size=4096)
     except UnsupportedFrostbite as exc:
         report["terrain"] = f"none ({exc})"
         return None
-    try:
-        colour_map = read_colormap(install, level, max_size=4096)
-    except (UnsupportedFrostbite, ValueError, IndexError):
-        colour_map = None
+    colour_map, looks = _laid_ground(install, level, files, heights, x0, z0, spacing, flat_colour, report)
     rows, cols = heights.shape
     pieces = []
     # The whole square, coarse.
@@ -556,7 +600,7 @@ def terrain(install, level: str, play: tuple[float, float, float, float] | None,
         base += len(used)
     points = np.concatenate(points).astype(np.float32)
     colours = _ground_colours(points, np.concatenate(ny), colour_map, flat_colour)
-    report["terrain"] = detail + (", colour map" if colour_map is not None else ", tinted by slope")
+    report["terrain"] = detail + (f", {looks}" if colour_map is not None else ", tinted by slope")
     faces_all = np.concatenate(faces_all)
     painted = None
     if textured and colour_map is None:
@@ -785,7 +829,8 @@ def build_legacy_level(install: str | Path | LegacyInstall, level: str, budget: 
                 continue
             model.add(piece.texture, world_pts, all_faces, colour, np.tile(piece.uvs, (len(rows), 1)))
     play = play_rect(np.concatenate(origins), MARGIN) if origins else None
-    ground = terrain(game, level, play, report, textured=bool(textures), flat_colour=ground_colour)
+    ground = terrain(game, level, play, report, textured=bool(textures), flat_colour=ground_colour,
+                     files=world.level)
     if ground is not None:
         points, faces, colours, heightfield, painted = ground
         if painted is None:

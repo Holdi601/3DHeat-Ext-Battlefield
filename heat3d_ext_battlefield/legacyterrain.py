@@ -733,6 +733,9 @@ COLOUR_BYTES = (COLOUR_SIDE // 4) ** 2 * 16
 #: mask layers of 66 x 66 bytes (half the page's samples and a border of one), then the colours - a chunk carries
 #: them when what follows the page is that many bytes and a whole number of masks; one with masks alone does not.
 BF3_COLOUR_BYTES = (COLOUR_SIDE // 4) ** 2 * 8
+#: Battlefield 4's are the same, with one more raster of this many bytes between the height page and the masks
+#: (`legacymasks`), or in a chunk without a height page. Read as BC3 they came out black.
+BF4_RASTER = 1225
 #: Brightest channel at or below which a Battlefield 3 texel counts as unpainted (black).
 BLACK = 3
 #: Mean difference (0..255) under which two pages are taken to agree: on a
@@ -807,15 +810,18 @@ def is_ground_colour(rgb: np.ndarray) -> bool:
     return bool(((t.max(2) <= BLACK) | mask_colours(t)).mean() < 0.5)
 
 
-def read_colormap(install: LegacyInstall, level: str, max_size: int = 4096):
+def read_colormap(install: LegacyInstall, level: str, max_size: int = 4096, under=None):
     """
     The terrain's colormap as one image, `(rgb, x0, z0, spacing)`, or None
-    when the level's chunks carry none in the form described above (the
-    Battlefield 4 levels checked have none: their chunks' last bytes, read
-    so, agree with nothing), or when what they carry is not colours
-    (`is_ground_colour`). A chunk's last 67,600 bytes are taken for its
-    node's colormap page when they agree with a neighbour's page on their
-    shared edge, or with the page above or below them; see `SEAM_AGREES`.
+    when the level's chunks carry none in the form described above, or when
+    what they carry is not colours (`is_ground_colour`). A chunk's last bytes
+    are taken for its node's colormap page when they agree with a neighbour's
+    page on their shared edge, or with the page above or below them; see
+    `SEAM_AGREES`.
+
+    Battlefield 4's is not the ground's colour but what the colour of its
+    layers is multiplied by, half grey changing nothing (`tinted`). `under`,
+    another such image, fills what Battlefield 3 leaves unpainted.
 
     `rgb[r, c]` (uint8) is the colour of the texel centred on world x = x0 +
     (c + 0.5) * spacing, z = z0 + (r + 0.5) * spacing, rows along z. Finer
@@ -825,8 +831,8 @@ def read_colormap(install: LegacyInstall, level: str, max_size: int = 4096):
     res, own = _streaming_tree(install, level)
     tree = read_tree(res, level, install.generation)
     table = chunk_table(install)
-    bf3 = install.generation == "bf3"
-    size, block = (BF3_COLOUR_BYTES, 8) if bf3 else (COLOUR_BYTES, 16)
+    bf3, bf4 = install.generation == "bf3", install.generation == "bf4"
+    size, block = (BF3_COLOUR_BYTES, 8) if bf3 or bf4 else (COLOUR_BYTES, 16)
     page = tree.samples ** 2 * 2 + ((tree.samples - 2 * tree.border - 1) // 8 + 1) ** 2 * 4
     mask = ((tree.samples - 2 * tree.border - 1) // 2 + 2) ** 2
     found: dict[tuple[int, int, int], np.ndarray] = {}
@@ -839,6 +845,8 @@ def read_colormap(install: LegacyInstall, level: str, max_size: int = 4096):
         if data is None or len(data) < size:
             continue
         if bf3 and (len(data) - page - size < 0 or (len(data) - page - size) % mask):
+            continue
+        if bf4 and (len(data) - size) % mask and (len(data) - page - BF4_RASTER - size) % mask:
             continue
         found[(node.depth, node.ix, node.iz)] = _bc3_rgb(data[-size:], COLOUR_SIDE, block)
     found = {k: v for k, v in found.items() if _colour_agrees(found, k)}
@@ -876,8 +884,41 @@ def read_colormap(install: LegacyInstall, level: str, max_size: int = 4096):
         target[painted] = page[painted]
         covered[iz * cells : (iz + 1) * cells, ix * cells : (ix + 1) * cells] |= painted
     if bf3 and covered.any() and not covered.all():
-        # Ground no page paints: the painted ground's mean colour, not black.
-        image[~covered] = image[covered].mean(0).round().astype(np.uint8)
-    if not is_ground_colour(image):
+        # Ground no page paints: its layers' colour, or the painted ground's mean colour, not black.
+        image[~covered] = (image[covered].mean(0).round().astype(np.uint8) if under is None else
+                           _resized(under, x0 + spacing / 2, z0 + spacing / 2, spacing, n)[~covered])
+    if bf4:
+        # What no page covers changes nothing.
+        image[~covered] = NEUTRAL
+    elif not is_ground_colour(image):
         return None
     return image, x0, z0, spacing
+
+
+#: The value of a Battlefield 4 colour map that leaves the ground's colour as it is.
+NEUTRAL = 128
+
+
+def _resized(picture, x0: float, z0: float, spacing: float, n: int) -> np.ndarray:
+    """`picture` (texel (r, c) at its x0 + c x spacing) at n x n places from (x0, z0), the nearest texels."""
+    rgb, px, pz, ps = picture
+    cols = np.round((x0 + np.arange(n) * spacing - px) / ps).astype(np.int64).clip(0, rgb.shape[1] - 1)
+    rows = np.round((z0 + np.arange(n) * spacing - pz) / ps).astype(np.int64).clip(0, rgb.shape[0] - 1)
+    return rgb[np.ix_(rows, cols)]
+
+
+def tinted(picture, tint):
+    """A ground picture (texel (r, c) at x0 + c x spacing) multiplied by a Battlefield 4 colour map, at the finer of
+    the two's steps. The game multiplies light, not the stored values, which are its root."""
+    scale = (np.arange(256, dtype=np.float32) / NEUTRAL) ** (1 / 2.2)
+    rgb, x0, z0, spacing = picture
+    by, bx, bz, bs = tint
+    if bs < spacing:
+        rgb = _resized(picture, bx + bs / 2, bz + bs / 2, bs, by.shape[0])
+        x0, z0, spacing = bx + bs / 2, bz + bs / 2, bs
+    by = _resized((by, bx + bs / 2, bz + bs / 2, bs), x0, z0, spacing, rgb.shape[0])
+    out = np.empty_like(rgb)
+    for top in range(0, len(rgb), 512):
+        part = rgb[top : top + 512].astype(np.float32) * scale[by[top : top + 512]]
+        out[top : top + 512] = np.clip(np.round(part), 0, 255)
+    return out, x0, z0, spacing
