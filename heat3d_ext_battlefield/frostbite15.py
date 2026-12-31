@@ -735,15 +735,25 @@ def read_heightfield(data: bytes, name: str = "heightfield") -> Heightfield:
     return Heightfield(name, lo, hi, side, heights)
 
 
-def heightfield_mesh(field_: Heightfield, max_side: int = GROUND_MAX) -> tuple[np.ndarray, np.ndarray]:
+def heightfield_mesh(field_: Heightfield, max_side: int = GROUND_MAX, others=()) -> tuple[np.ndarray, np.ndarray]:
     """Points and triangles of a heightfield, at most `max_side` samples a side (its first and last rows kept);
-    each cell split along its low-x, low-z to high-x, high-z diagonal, as the notes say the game does."""
+    each cell split along its low-x, low-z to high-x, high-z diagonal, as the notes say the game does. With `others`,
+    the level's other heightfields, the ground goes on to the far edges, where the next one begins, at its height there:
+    a field's last samples lie one step short of them, a gap 8 m wide."""
     side = field_.side
     n = min(side, max_side)
     pick = np.unique(np.round(np.linspace(0, side - 1, n)).astype(np.int64))
     step = (field_.hi[[0, 2]] - field_.lo[[0, 2]]) / side
-    gx, gz = np.meshgrid(field_.lo[0] + pick * step[0], field_.lo[2] + pick * step[1])
     heights = field_.heights[np.ix_(pick, pick)]
+    if others:
+        pick = np.append(pick, side)
+        heights = np.pad(heights, (0, 1), mode="edge")
+        xs, zs = field_.lo[0] + pick * step[0], field_.lo[2] + pick * step[1]
+        for at, x, z in ((np.s_[:-1, -1], np.full(len(pick) - 1, xs[-1]), zs[:-1]),
+                         (np.s_[-1, :], xs, np.full(len(pick), zs[-1]))):
+            beyond = _heights_at(others, x, z)
+            heights[at] = np.where(np.isnan(beyond), heights[at], beyond)
+    gx, gz = np.meshgrid(field_.lo[0] + pick * step[0], field_.lo[2] + pick * step[1])
     points = np.stack([gx.ravel(), heights.ravel(), gz.ravel()], 1).astype(np.float32)
     m = len(pick)
     r, c = np.meshgrid(np.arange(m - 1), np.arange(m - 1), indexing="ij")
@@ -751,6 +761,22 @@ def heightfield_mesh(field_: Heightfield, max_side: int = GROUND_MAX) -> tuple[n
     b, d, e = a + 1, a + m, a + m + 1
     faces = np.concatenate([np.stack([a, d, e], 1), np.stack([a, e, b], 1)])
     return points, faces
+
+
+def _heights_at(fields, x: np.ndarray, z: np.ndarray) -> np.ndarray:
+    """The heights at (x, z) of the first of `fields` each place lies in, NaN outside all of them."""
+    out = np.full(len(x), np.nan)
+    for f in fields:
+        u, v = (x - f.lo[0]) / f.spacing, (z - f.lo[2]) / f.spacing
+        here = np.isnan(out) & (u >= 0) & (v >= 0) & (u < f.side) & (v < f.side)
+        if not here.any():
+            continue
+        u, v = np.clip(u[here], 0, f.side - 1), np.clip(v[here], 0, f.side - 1)
+        c, r = np.minimum(u.astype(int), f.side - 2), np.minimum(v.astype(int), f.side - 2)
+        fu, fv, h = u - c, v - r, f.heights
+        out[here] = ((h[r, c] * (1 - fu) + h[r, c + 1] * fu) * (1 - fv) +
+                     (h[r + 1, c] * (1 - fu) + h[r + 1, c + 1] * fu) * fv)
+    return out
 
 
 def read_water_mesh(data: bytes, name: str = "water") -> tuple[np.ndarray, np.ndarray]:
@@ -932,6 +958,10 @@ MATERIAL_COLOURS = {
     "rock": (0.47, 0.46, 0.44), "stone": (0.47, 0.46, 0.44), "snow": (0.86, 0.88, 0.92), "seabed": (0.38, 0.36, 0.28),
     "water": (0.20, 0.27, 0.29),
 }
+
+
+#: How much of the water's colour the sea bed shows under it.
+SEEN_DEEP = 0.6
 
 
 def material_colours(names: list[str], means: dict[str, np.ndarray], flat) -> np.ndarray:
@@ -1618,6 +1648,22 @@ def terrain_fields(files: Bc2Files, placed: Bc2Placed | None, report: dict) -> l
     return sorted(fields, key=lambda f: -f.side)
 
 
+def level_water(files, placed, report: dict) -> list[tuple[np.ndarray, np.ndarray]]:
+    """The (points, triangles) of the level's water surfaces (`read_water_mesh`), none when it has none."""
+    out = []
+    if placed is not None and placed.terrain is not None:
+        items = files.with_prefix(f"{placed.terrain[0]}.water.mesh", "WaterMesh")[:1]
+        for (_archive, entry), data in zip(items, files.read(items)):
+            try:
+                points, faces = read_water_mesh(data, entry.path)
+            except (UnsupportedFrostbite, struct.error, ValueError) as exc:
+                report["water"] = f"not read ({exc})"
+                continue
+            if len(faces):
+                out.append((points, faces))
+    return out
+
+
 def ground_materials(files, placed, main: Heightfield) -> tuple[list[str], np.ndarray] | None:
     """The central heightfield's material map (`read_material_map`), or None without one that can be read."""
     if placed is None or placed.terrain is None:
@@ -1656,9 +1702,26 @@ def painted_heightfield(f: Heightfield, points: np.ndarray, flat=None, cells=Non
     else:
         rgb, x0, z0, s = baked_colour_map(f.heights.astype(np.float32), x0, z0, s, flat)
     h, w = rgb.shape[:2]
-    u = ((points[:, 0] - x0) / s + 0.5) / w
-    v = ((points[:, 2] - z0) / s + 0.5) / h
+    # Not past the outermost texels' middles: the strip to the next heightfield would show the picture's other side.
+    u = np.clip((points[:, 0] - x0) / s + 0.5, 0.5, w - 0.5) / w
+    v = np.clip((points[:, 2] - z0) / s + 0.5, 0.5, h - 0.5) / h
     return "ground:terrain", rgb, np.stack([u, v], 1).astype(np.float32)
+
+
+def under_water(names: list[str], colours: np.ndarray, water: list, rim: int, fields: list) -> tuple:
+    """
+    (colours, a cell map for each of the coarse `fields`): the sea bed as seen through water (`SEEN_DEEP` of the
+    water's own colour), and round the play area, which has no material map, that sea bed wherever the ground lies below
+    the level's lowest water, else the rim's material. Dry sand under the water's thin surface made a harbour white
+    beside a green sea.
+    """
+    beds = [k for k, name in enumerate(names) if name.lower().startswith("seabed")]
+    if not water or not beds:
+        return colours, [None] * len(fields)
+    colours = colours.copy()
+    colours[beds] += (np.array(MATERIAL_COLOURS["water"], np.float32) - colours[beds]) * SEEN_DEEP
+    level = min(float(points[:, 1].min()) for points, _faces in water)
+    return colours, [np.where(f.heights < level, beds[0], rim) for f in fields]
 
 
 def build_bc2_level(install, name: str, textures: int = 0, budget: int = BUDGET, log=print, kinds: bool = False):
@@ -1772,8 +1835,10 @@ def build_bc2_level(install, name: str, textures: int = 0, budget: int = BUDGET,
             report["meshes at a coarser level of detail"] = coarse
     # Terrain.
     fields = terrain_fields(files, placed, report)
+    water = level_water(files, placed, report)
     if fields:
         flat = ground = colours = None
+        cells = [None] * len(fields)
         if textures:
             folder = placed.terrain[0].rsplit("/", 1)[0] if placed is not None and placed.terrain else "terrains"
             flat = terrain_colour(files, f"{folder}/textures/")
@@ -1781,15 +1846,17 @@ def build_bc2_level(install, name: str, textures: int = 0, budget: int = BUDGET,
             if ground is not None:
                 colours = material_colours(ground[0], layer_colours(files, f"{folder}/textures/"), flat)
                 # The rings round the play area carry on in what its rim is mostly made of.
-                cells = ground[1]
-                rim = np.concatenate([cells[0], cells[-1], cells[:, 0], cells[:, -1]])
-                flat = tuple(float(c) for c in colours[np.bincount(rim).argmax()])
+                main = ground[1]
+                rim = int(np.bincount(np.concatenate([main[0], main[-1], main[:, 0], main[:, -1]])).argmax())
+                flat = tuple(float(c) for c in colours[rim])
+                colours, around = under_water(ground[0], colours, water, rim, fields[1:])
+                cells = [main, *around]
         for n, f in enumerate(fields):
-            points, faces = heightfield_mesh(f)
+            points, faces = heightfield_mesh(f, others=[o for o in fields if o is not f])
             if not textures:
                 model.add("ground:terrain", points, faces, np.array(COLOURS["ground:terrain"], np.float32))
                 continue
-            part, image, uvs = painted_heightfield(f, points, flat, ground[1] if ground and n == 0 else None, colours)
+            part, image, uvs = painted_heightfield(f, points, flat, cells[n], colours)
             part = part if n == 0 else f"{part} {n + 1}"
             model.textures[part] = image
             model.add(part, points, faces, np.array(flat or COLOURS["ground:terrain"], np.float32), uvs)
@@ -1803,19 +1870,9 @@ def build_bc2_level(install, name: str, textures: int = 0, budget: int = BUDGET,
     else:
         problems.append("no TerrainHeightfield resource in the level's archives")
         report["terrain"] = "none"
-    water = 0
-    if placed is not None and placed.terrain is not None:
-        items = files.with_prefix(f"{placed.terrain[0]}.water.mesh", "WaterMesh")[:1]
-        for (_archive, entry), data in zip(items, files.read(items)):
-            try:
-                points, faces = read_water_mesh(data, entry.path)
-            except (UnsupportedFrostbite, struct.error, ValueError) as exc:
-                report["water"] = f"not read ({exc})"
-                continue
-            if len(faces):
-                model.add("water:water", points, faces, np.array(COLOURS["water:water"], np.float32))
-                water += len(faces)
-    report.setdefault("water", f"{water} triangles" if water else "none")
+    for points, faces in water:
+        model.add("water:water", points, faces, np.array(COLOURS["water:water"], np.float32))
+    report.setdefault("water", f"{sum(len(faces) for _points, faces in water)} triangles" if water else "none")
     if files.unreadable:
         report["partitions not read"] = len(files.unreadable)
     if not model.parts:

@@ -34,6 +34,7 @@ from heat3d_ext_battlefield.frostbite15 import (
     read_itexture,
     read_meshdata,
     split_ref,
+    under_water,
 )
 from heat3d_ext_battlefield.legacy import open_install
 
@@ -373,6 +374,31 @@ def test_heightfield_rows_along_z_and_diagonal():
     assert (normals[flat][:, 1] > 0).all()
 
 
+def test_heightfields_beside_each_other_meet():
+    # The last sample lies a step short of the far edge: from above, gaps 8 m wide ran between a level's fields.
+    west = read_heightfield(heightfield(8))
+    raw = np.full((4, 4), 13107, "<u2")  # 30 m
+    east = read_heightfield(heightfield(4, lo=(64.0, 10.0, -64.0), hi=(192.0, 110.0, 64.0), raw=raw.ravel()))
+    points, faces = heightfield_mesh(west, others=[east])
+    edge = points[points[:, 0] == 64.0]
+    assert len(edge) == 9 and np.allclose(edge[:-1, 1], 30.0)
+    assert np.unique(faces).size == len(points) == 81
+    # Nothing beyond the other field: its own last heights to the edge.
+    far, _faces = heightfield_mesh(east, others=[west])
+    assert far[:, 0].max() == 192.0 and np.allclose(far[:, 1], 30.0)
+
+
+def test_the_sea_bed_is_one_colour_in_and_round_the_play_area():
+    field_ = read_heightfield(heightfield(4, raw=np.r_[np.zeros(8), np.full(8, 65535)]))
+    names, colours = ["defaultmaterial", "Grass", "SeaBed"], np.array([(0.5, 0.5, 0.5), (0.3, 0.4, 0.2), (0.8, 0.7, 0.6)], np.float32)
+    water = [(np.array([(0, 50, 0), (9, 50, 0), (9, 52, 9)], np.float32), np.array([[0, 2, 1]]))]
+    seen, cells = under_water(names, colours, water, 1, [field_])
+    assert cells[0].tolist() == [[2] * 4] * 2 + [[1] * 4] * 2
+    assert seen[2].max() < 0.5 and np.allclose(seen[:2], colours[:2])
+    dry, cells = under_water(names, colours, [], 1, [field_])
+    assert np.allclose(dry, colours) and cells == [None]
+
+
 def test_heightfield_that_does_not_fit_is_refused():
     with pytest.raises(UnsupportedFrostbite, match="does not fit"):
         read_heightfield(heightfield(4)[:60])
@@ -455,7 +481,7 @@ def test_bc2_level_places_its_mesh_on_its_terrain(tmp_path):
     assert heights.shape == (8, 8) and (x0, z0, spacing) == (-64.0, -64.0, 16.0)
     assert float(heights.min()) == pytest.approx(10.0)
     ground = np.concatenate(model.points[1:])
-    assert ground[:, 1].min() == pytest.approx(10.0) and ground[:, 0].max() == pytest.approx(160.0)
+    assert ground[:, 1].min() == pytest.approx(10.0) and ground[:, 0].max() == pytest.approx(192.0)
 
 
 def test_package_layer_overrides_dist(tmp_path):
@@ -640,8 +666,8 @@ def test_bc2_ground_is_a_texture_in_its_layers_colour(tmp_path):
     h, w = image.shape[:2]
     cols = np.floor(uvs[first, 0] * w).astype(int)
     rows = np.floor(uvs[first, 1] * h).astype(int)
-    assert (cols == np.round((points[first, 0] + 64) / 16)).all()
-    assert (rows == np.round((points[first, 2] + 64) / 16)).all()
+    assert (cols == np.minimum(np.round((points[first, 0] + 64) / 16), 7)).all()
+    assert (rows == np.minimum(np.round((points[first, 2] + 64) / 16), 7)).all()
 
 
 def test_bc2_ground_without_layer_maps_is_still_a_texture(tmp_path):

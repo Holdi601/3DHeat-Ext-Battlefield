@@ -38,7 +38,8 @@
 - What lies where the other levels keep the ground's colours is not taken for colours when it is black or a map of
   paints, a channel each (`is_ground_colour`).
 - Bad Company 2: the terrain's material map gives each spot its surface, and the water surfaces are read
-  (`frostbite15`).
+  (`frostbite15`). The sea bed has one colour in and round
+  the play area, and the terrain's pieces meet: strips 8 m wide were missing between them.
 - Battlefield 1942 and Vietnam: a level of detail that is far off the finest one's shape comes in later than the
   scripts say (`legacykinds.seen_alike`): they go for small screens and fog, and from above a town was made of houses
   with fallen-in roofs.
