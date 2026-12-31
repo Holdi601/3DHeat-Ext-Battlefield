@@ -118,6 +118,25 @@ def test_the_distances_a_script_says():
     assert said(_0=0.0) is None and script_distances(None) is None
 
 
+def test_a_level_far_off_the_finest_shape_comes_in_later():
+    from heat3d_ext_battlefield.legacykinds import FOCAL_PX, OFF_PX, KindPiece, off_by, seen_alike
+
+    def box(height, corners=8):
+        points = np.array([[x, y, z] for x in (0, 10) for y in (0, height) for z in (0, 10)], np.float32)[:corners]
+        faces = [[a, b, c] for a in range(corners) for b in range(a) for c in range(b)
+                 if any(len({points[i][k] for i in (a, b, c)}) == 1 for k in range(3))]
+        return [KindPiece(points, np.array(faces), (0.5, 0.5, 0.5))]
+
+    house, same, low = box(20.0), box(20.0), box(14.0)
+    assert off_by(house, same) < 0.01
+    assert off_by(house, low) == pytest.approx(6, abs=0.5)
+    # The same shape keeps the script's distance; a house with its roof fallen in comes in where that is hardly seen.
+    near, far = seen_alike([house, same, low], [15.0, 60.0])
+    assert near == 15 and far == pytest.approx(6 * FOCAL_PX / OFF_PX, rel=0.1)
+    assert seen_alike([house, low, same], [15.0, 60.0])[1] > seen_alike([house, low, same], [15.0, 60.0])[0]
+    assert seen_alike([house], None) is None and seen_alike([house], []) == []
+
+
 def _install_1942(root, distances=True, second=True):
     r1.make_install(root)
     archives = root / "Mods" / "bf1942" / "Archives"
@@ -132,7 +151,9 @@ def _install_1942(root, distances=True, second=True):
     return root
 
 
-def test_1942_meshes_keep_their_levels_and_the_scripts_distances(tmp_path, few_are_enough):
+def test_1942_meshes_keep_their_levels_and_the_scripts_distances(tmp_path, few_are_enough, monkeypatch):
+    # The made-up levels lack whole walls: only the script's own distances here.
+    monkeypatch.setattr("heat3d_ext_battlefield.legacykinds.OFF_PX", 1e9)
     game = Refractor1Install(_install_1942(tmp_path / "game"))
     melted = build_refractor1_level(game, "Tiny", log=lambda *a: None)
     model = build_refractor1_level(game, "Tiny", log=lambda *a: None, kinds=True)
@@ -151,7 +172,9 @@ def test_1942_meshes_keep_their_levels_and_the_scripts_distances(tmp_path, few_a
     assert node["extras"]["lodDistances"] == [25, 70] and len(node["extras"]["lods"]) == 2
 
 
-def test_a_1942_level_of_detail_without_a_distance_is_left_out(tmp_path, few_are_enough):
+def test_a_1942_level_of_detail_without_a_distance_is_left_out(tmp_path, few_are_enough, monkeypatch):
+    # The made-up levels lack whole walls: only the script's own distances here.
+    monkeypatch.setattr("heat3d_ext_battlefield.legacykinds.OFF_PX", 1e9)
     game = Refractor1Install(_install_1942(tmp_path / "game", second=False))
     model = build_refractor1_level(game, "Tiny", log=lambda *a: None, kinds=True)
     hut = next(k for k in model.kinds if k.part == "structure:buildings")

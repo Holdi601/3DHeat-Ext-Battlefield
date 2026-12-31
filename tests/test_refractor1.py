@@ -287,6 +287,59 @@ def test_level_with_textures(tmp_path):
     assert (image[..., 0] == 255).all()
 
 
+def test_ground_picture_from_its_tiles(tmp_path):
+    root = make_install(tmp_path / "game")
+    levels = root / "Mods" / "bf1942" / "Archives" / "bf1942" / "levels"
+
+    def tile(*rgb):
+        t = np.full((8, 8, 4), 255, np.uint8)
+        t[..., :3] = rgb
+        return t
+
+    # 4 x 4 tiles of 256 m; the first lies one in along x and three along z, counted round.
+    first = tile(200, 0, 0)
+    first[:, 4:, 2] = 90  # its half towards +x
+    files = {"bf1942/levels/tiny/textures/tx00x00.dds": dds_bytes(first),
+             "bf1942/levels/tiny/textures/tx01x01.dds": dds_bytes(tile(0, 200, 0)),
+             "bf1942/levels/tiny/textures/detail.dds": dds_bytes(tile(1, 2, 3))}
+    con = (TERRAIN.replace("worldSize 12", "worldSize 1024") + "GeometryTemplate.texBaseName bf1942\\levels\\Tiny\\Textures\\Tx\n"
+           "GeometryTemplate.texOffsetX 1\nGeometryTemplate.texOffsetY -1\n")
+    (levels / "Tiny_002.rfa").write_bytes(build_archive({
+        "bf1942/levels/tiny/init/terrain.con": con.encode(),
+        "bf1942/levels/tiny/heightmap.raw": np.zeros(16 * 16, "<u2").tobytes(), **files}))
+    model = build_refractor1_level(Refractor1Install(root), "Tiny", textures=64, log=lambda *a: None)
+    image = model.textures["ground:terrain"]
+    side = image.shape[0] // 4
+    assert image.shape[:2] == (4 * side, 4 * side) and model.report["terrain"].endswith("colour map")
+    assert tuple(image[3 * side + side // 2, side + side // 8]) == (200, 0, 0)
+    assert tuple(image[3 * side + side // 2, 2 * side - side // 8]) == (200, 0, 90)
+    assert tuple(image[side // 2, 2 * side + side // 2]) == (0, 200, 0)
+    # No tile: a colour of the picture's rim, neither black nor white.
+    assert image[2 * side, 0].max() <= 200 and image[2 * side, 0].sum() > 60
+
+
+def test_the_ground_beyond_the_tiles_has_not_the_colour_of_their_outline(tmp_path):
+    # Berlin's one tile is drawn round in red: the whole ground outside it was dark red.
+    root = make_install(tmp_path / "game")
+    levels = root / "Mods" / "bf1942" / "Archives" / "bf1942" / "levels"
+    tile = np.full((256, 256, 4), 255, np.uint8)
+    tile[..., :3] = (255, 0, 0)
+    tile[1:-1, 1:-1, :3] = (88, 80, 64)
+    con = TERRAIN.replace("worldSize 12", "worldSize 1024") + "GeometryTemplate.texBaseName bf1942\\levels\\Tiny\\Textures\\Tx\n"
+    (levels / "Tiny_002.rfa").write_bytes(build_archive({
+        "bf1942/levels/tiny/init/terrain.con": con.encode(),
+        "bf1942/levels/tiny/heightmap.raw": np.zeros(16 * 16, "<u2").tobytes(),
+        "bf1942/levels/tiny/textures/tx01x01.dds": dds_bytes(tile)}))
+    model = build_refractor1_level(Refractor1Install(root), "Tiny", textures=64, log=lambda *a: None)
+    assert np.abs(model.textures["ground:terrain"].astype(int) - (88, 80, 64)).max() <= 8
+
+
+def test_ground_without_tiles_is_no_white_one(tmp_path):
+    model = build_refractor1_level(Refractor1Install(make_install(tmp_path / "game")), "Tiny", textures=64, log=lambda *a: None)
+    image = model.textures["ground:terrain"]
+    assert 20 < image.mean() < 200
+
+
 def test_unreadable_mesh_is_counted(tmp_path):
     root = make_install(tmp_path / "game", rs=False)
     archives = root / "Mods" / "bf1942" / "Archives"

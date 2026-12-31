@@ -27,7 +27,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import __version__, library
+from . import __version__, groundcheck, library
 
 PROG = "heat3d-battlefield-maps"
 
@@ -210,6 +210,7 @@ def _other_level(found, install: Path, args) -> int:
             continue
         for key, value in model.report.items():
             print(f"   {key}: {value:,}" if isinstance(value, int) else f"   {key}: {value}")
+        groundcheck.tell(out)
         print(f"-> {out} ({out.stat().st_size / 1e6:,.0f} MB, {time.time() - start:,.0f} s)", flush=True)
     return 1 if failed == len(names) else 0
 
@@ -262,6 +263,7 @@ def _legacy_level(game, install: Path, args) -> int:
             continue
         for key, value in model.report.items():
             print(f"   {key}: {value:,}" if isinstance(value, int) else f"   {key}: {value}")
+        groundcheck.tell(out)
         print(f"-> {out} ({out.stat().st_size / 1e6:,.0f} MB, {time.time() - start:,.0f} s)", flush=True)
     return 1 if failed == len(names) else 0
 
@@ -529,6 +531,7 @@ def _level(args, max_bytes: int | None = None, attempt: int = 0) -> int:
             f"{model.flattened:,} triangle{'s' if model.flattened > 1 else ''} repeat their texture too "
             "densely to cut and are drawn in its average colour."
         )
+    groundcheck.tell(out)
     print(f"-> {out} ({out.stat().st_size / 1e6:,.0f} MB)")
     return 0
 

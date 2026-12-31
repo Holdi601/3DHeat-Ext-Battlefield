@@ -41,11 +41,15 @@ seconds and 130 to 170 MB; Battlefield 3: 5 to 35 seconds and 60 to 145 MB); a l
 their buffers in other parts of the install takes a couple of minutes more
 the first time it needs them.
 
+After each level the log says what the ground looks like: its mean colour and how much of it is black, white or in the
+colours of a map of paints. `Warning: the ground looks wrong` means the reader took something else for the ground's
+colours: please report that level. "One plain colour" means that no picture of the ground was found.
+
 ## What is in the file
 
 | Part | What |
 |---|---|
-| `ground:terrain` | the heightfield: the play area at 1 to 3 m, the rest of the terrain square coarser; coloured by the game's colour map in Battlefield 1 and V and the Battlefield 3 levels that have one (with `--textures`: that map as its texture; `ground:terrain outside the colour map` for any of it the map does not cover), by slope in Battlefield 4 and where a level has no colour map (with `--textures`: that tint as a texture, its flat ground in the middle colour of the terrain's surface maps) |
+| `ground:terrain` | the heightfield: the play area at 1 to 3 m, the rest of the terrain square coarser; coloured by the game's colour map in Battlefield 1 and V and the Battlefield 3 levels that have one (with `--textures`: that map as its texture; `ground:terrain outside the colour map` for any of it the map does not cover), with `--textures` by the game's own ground pictures in Battlefield 1942 and Vietnam, by slope in Battlefield 4 and where a level has no colour map (with `--textures`: that tint as a texture, its flat ground in the middle colour of the terrain's surface maps) |
 | `ground:terrain backdrop` | the distant terrain, ground and mountains the level places round the map, with the colour map beside the mesh (named after it or its shader) where its material names none; without one, in the ground's colour |
 | `structure:buildings`, `structure:props`, `structure:rocks`, `structure:trees`, `structure:infrastructure`, `water:water` | every mesh the level places, by what its asset path says it is, in flat colours; with `--textures`, one part per colour map, `<kind> t_<texture>` |
 

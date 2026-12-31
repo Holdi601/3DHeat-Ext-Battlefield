@@ -16,7 +16,8 @@ bundles but in a shared superbundle; `GroupTable` looks there once an install. A
 (200,000 m) is the game's way to say never: the levels after it are left out.
 
 Bad Company 2: the mesh's asset names a settings partition (`frostbite15.lod_distances`). Battlefield 1942 and
-Vietnam: the scripts say it per geometry (`refractor1.script_distances`). A level those say no distance of is left out.
+Vietnam: the scripts say it per geometry (`refractor1.script_distances`). A level those say no distance of is left out. In
+Battlefield 1942 and Vietnam a level that is far off the finest one's shape comes in later than they say (`seen_alike`).
 
 Battlefield 2's, 2142's and Heroes' files hold none for scenery (2142's scripts set them for vehicles only): there the
 viewer goes by the size on the screen.
@@ -210,6 +211,69 @@ def fit_distances(run: list[float] | None, indices: list[int]) -> tuple[list[flo
             break
         out.append(run[i - 1])
     return out, len(out) + 1
+
+
+#: Pixels a metre covers a metre away on the screen the viewer takes distances for (1080 high, 60 degrees).
+FOCAL_PX = 935.0
+#: As many pixels off its finest level's surface a level may be where it comes in (`seen_alike`).
+OFF_PX = 2.0
+
+
+def _samples(corners: np.ndarray, count: int) -> np.ndarray:
+    """`count` points spread over triangles by their area, the same ones each time."""
+    area = np.linalg.norm(np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]), axis=1)
+    if not area.sum() > 0:
+        return corners.reshape(-1, 3)[:count]
+    random = np.random.default_rng(1)
+    at = np.searchsorted(np.cumsum(area) / area.sum(), (np.arange(count) + 0.5) / count).clip(0, len(area) - 1)
+    u, v = random.random((2, count, 1))
+    over = u + v > 1
+    u, v = np.where(over, 1 - u, u), np.where(over, 1 - v, v)
+    a, b, c = corners[at].transpose(1, 0, 2)
+    return a + (b - a) * u + (c - a) * v
+
+
+def _far_from(points: np.ndarray, corners: np.ndarray) -> np.ndarray:
+    """Each point's distance to the nearest of the triangles."""
+    middle = corners.reshape(-1, 3).mean(0)
+    points, corners = points - middle, corners - middle
+    # Per point and triangle, the square: to its edges, and to its plane where the point stands over it.
+    near = np.full((len(points), len(corners)), np.inf)
+    normal = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    inside = np.broadcast_to((normal ** 2).sum(1) > 1e-18, near.shape)
+    for k in range(3):
+        q, e = corners[:, k], corners[:, (k + 1) % 3] - corners[:, k]
+        size = np.maximum((e * e).sum(1), 1e-12)
+        along = points @ e.T - (q * e).sum(1)
+        t = np.clip(along / size, 0, 1)
+        away = (points ** 2).sum(1)[:, None] - 2 * points @ q.T + (q * q).sum(1)
+        near = np.minimum(near, away - 2 * t * along + t * t * size)
+        inwards = np.cross(normal, e)
+        inside = inside & (points @ inwards.T >= (q * inwards).sum(1))
+    unit = normal / np.maximum(np.linalg.norm(normal, axis=1), 1e-12)[:, None]
+    over = (points @ unit.T - (corners[:, 0] * unit).sum(1)) ** 2
+    return np.sqrt(np.maximum(np.where(inside, np.minimum(over, near), near).min(1), 0))
+
+
+def off_by(fine: list[KindPiece], coarse: list[KindPiece], samples: int = 300) -> float:
+    """Metres all but a thirtieth of a level's surface lie at most off the finest one's, the worse way round."""
+    one, two = (np.concatenate([np.asarray(p.points, np.float64)[p.faces] for p in level]) for level in (fine, coarse))
+    return max(float(np.quantile(_far_from(_samples(x, samples), y), 0.97)) for x, y in ((one, two), (two, one)))
+
+
+def seen_alike(levels: list[list[KindPiece]], distances: list[float] | None) -> list[float] | None:
+    """
+    The distances, each moved out to where its level is no more than `OFF_PX` pixels off the finest one's surface.
+    Battlefield 1942's and Vietnam's go for screens 600 pixels high and a view that ends in fog a few hundred metres
+    out: their last levels are houses with fallen-in roofs and walls, and seen from above a whole town was made of them.
+    """
+    if not distances:
+        return distances
+    out: list[float] = []
+    for level, start in zip(levels[1:], distances):
+        start = max(start, off_by(levels[0], level) * FOCAL_PX / OFF_PX)
+        out.append(max(start, out[-1] + 1.0) if out else start)
+    return out
 
 
 def _normals(corners: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

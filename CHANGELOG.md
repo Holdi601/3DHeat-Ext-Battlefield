@@ -5,6 +5,12 @@
 - **The older Battlefields draw their scenery the way the games do.** Battlefield V, 4, 3, 1, 2142, 2, 1942,
   Vietnam and Bad Company 2 come with several versions of most objects, coarser ones for the distance. 3DHeat now
   uses those instead of simplified ones of its own, and changes from one to the next where the game does.
+- **No more black or neon-coloured ground.** Seven Battlefield 4 maps, five of Battlefield V and Tsaritsyn in
+  Battlefield 1 had it. Their ground now has its natural tint.
+- **Battlefield 1942 and Vietnam have their ground.** It was one pale colour; now it has the game's own roads, fields and
+  beaches.
+- **It tells you when a ground looks wrong.** After each map the program looks at the colours of the ground and warns if
+  it is black, white or in false colours.
 - **Extract your maps again to get this.** The program offers it by itself.
 - **Coming from 0.12.0 or older:** updating inside the old program does not work on Windows. Close it, click the
   file that ends in `windows-x64.zip` under **Assets** on this page, unpack it into a new folder and start it from
@@ -23,6 +29,14 @@
   by the size on the screen.
 - Battlefield 1942 and Vietnam: every level of a StandardMesh file is read, not the first alone.
 - Battlefield 1: the far levels of its houses, drawn by a graph of their own, are drawn in the near ones' colour maps.
+- What lies where the other levels keep the ground's colours is not taken for colours when it is black or a map of
+  paints, a channel each (`is_ground_colour`): those levels' ground is tinted by its slope.
+- Battlefield 1942 and Vietnam: a level of detail that is far off the finest one's shape comes in later than the
+  scripts say (`legacykinds.seen_alike`): they go for small screens and fog, and from above a town was made of houses
+  with fallen-in roofs.
+- The last check of an extraction (`groundcheck`, all Battlefields) reads the ground's colours out of the written file at
+  40,000 points: the share that is black, white or of a map of paints, the mean colour, and whether it is all one colour.
+- Battlefield 1942 and Vietnam: the terrain's picture is put together from its tiles (`refractor1.ground_picture`).
 - Levels of these games extracted before are outdated.
 
 ## 0.15.0
@@ -136,7 +150,7 @@
   installed: the map fails with "<file>: empty or broken glTF, not installed", and the status shows such a
   file already in the levels folder as `changed`, so the program offers to extract it again.
 - Levels of Battlefield 6, V, 4 and 1 lose the walls round their play area: pictures on cards (skyline planes,
-  matte paintings, smoke plumes, billboards) are left out by name or by shape (triangles averaging over 20,000 mÂ²,
+  matte paintings, smoke plumes, billboards) are left out by name or by shape (triangles averaging over 20,000 m²,
   mostly upright), where they stood as flat walls hundreds of metres high; so are a terrain backdrop's upright
   skirts, and everything more than 2 km beyond the play area and the heightfield (distant backdrops of 37 to 210 km,
   copies standing 15 km out), so a level's bounds are its play area's, not tens of kilometres.

@@ -123,6 +123,7 @@ from pathlib import Path
 import numpy as np
 
 from .frostbite import UnsupportedFrostbite, decompress_payload
+from .groundcheck import mask_colours
 from .legacy import LegacyInstall, _is_chain, apply_delta, read_toc
 
 #: The res type of a terrain's streaming tree, as bundle manifests give it.
@@ -794,12 +795,25 @@ def _colour_agrees(pages: dict, key) -> bool:
     return any(k in pages and halved_matches(pages[k], k, a) for k in kids)
 
 
+def is_ground_colour(rgb: np.ndarray) -> bool:
+    """
+    Whether a map holds the ground's colours and not something else that is kept in the same place: which paint lies
+    where, a channel each, in Battlefield 1's Tsaritsyn and five Battlefield V levels (their ground was drawn in neon
+    yellow, red and magenta), or empty pages, black, in seven Battlefield 4 levels. No ground is black, or bright with
+    no blue or no green at all, or a clear violet: of a colour map 6 % at most is, of the others 85 % and more.
+    """
+    step = max(1, max(rgb.shape[:2]) // 1024)
+    t = rgb[::step, ::step].astype(np.int16)
+    return bool(((t.max(2) <= BLACK) | mask_colours(t)).mean() < 0.5)
+
+
 def read_colormap(install: LegacyInstall, level: str, max_size: int = 4096):
     """
     The terrain's colormap as one image, `(rgb, x0, z0, spacing)`, or None
     when the level's chunks carry none in the form described above (the
     Battlefield 4 levels checked have none: their chunks' last bytes, read
-    so, agree with nothing). A chunk's last 67,600 bytes are taken for its
+    so, agree with nothing), or when what they carry is not colours
+    (`is_ground_colour`). A chunk's last 67,600 bytes are taken for its
     node's colormap page when they agree with a neighbour's page on their
     shared edge, or with the page above or below them; see `SEAM_AGREES`.
 
@@ -864,4 +878,6 @@ def read_colormap(install: LegacyInstall, level: str, max_size: int = 4096):
     if bf3 and covered.any() and not covered.all():
         # Ground no page paints: the painted ground's mean colour, not black.
         image[~covered] = image[covered].mean(0).round().astype(np.uint8)
+    if not is_ground_colour(image):
+        return None
     return image, x0, z0, spacing

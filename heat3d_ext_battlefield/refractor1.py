@@ -438,7 +438,75 @@ def height_at(terrain: Terrain, x: np.ndarray, z: np.ndarray) -> np.ndarray:
 TERRAIN_SIDE = 1025
 
 
-def add_terrain(model, terrain: Terrain, report: dict) -> None:
+#: One tile of the ground's picture is this many metres wide, in every level of the game.
+TILE_METRES = 256.0
+#: The picture of a whole terrain is at most this many texels a side.
+PICTURE_SIDE = 4096
+
+
+def ground_picture(scripts, files: _Files, terrain: Terrain, names, largest: int):
+    """
+    The ground's picture over the whole terrain, `(image, x0, z0, metres a texel)`, or None without tiles.
+    `<texBaseName>AAxBB.dds` are tiles of 256 m: `AA` counts along +x and `BB` along +z, a tile's columns run along +x and
+    its rows along +z; the first lies `texOffsetX` and `texOffsetY` tiles in from the terrain's low corner, counted
+    round (Tobruk says -10 of 16). Checked on Kursk, Wake, Omaha Beach, Aberdeen and Stalingrad: roads, shores and
+    trenches lie on those of the heightmap. Ground without a tile (the sea round an island) has the middle colour of
+    the picture's rim.
+    """
+    from PIL import Image
+
+    from .refractor2 import decode_dds
+
+    base = (scripts.setting("geometrytemplate.texbasename") or [""])[0].replace("\\", "/").lower()
+    side_m = terrain.heights.shape[0] * terrain.spacing
+    n = int(round(side_m / TILE_METRES))
+    if not base or n < 1:
+        return None
+
+    def offset(axis: str) -> int:
+        return int(float((scripts.setting(f"geometrytemplate.texoffset{axis}") or ["0"])[0] or 0))
+
+    side = max(8, min(1024, max(largest, PICTURE_SIDE) // n))
+    image = np.zeros((n * side, n * side, 3), np.uint8)
+    have = np.zeros((n, n), bool)
+    tile_name = re.compile(re.escape(base.rsplit("/", 1)[-1]) + r"(\d+)x(\d+)\.dds$", re.I)
+    folder = base.rsplit("/", 1)[0] if "/" in base else ""
+    for name in names:
+        low = str(name).replace("\\", "/").lower()
+        m = tile_name.match(low.rsplit("/", 1)[-1])
+        if not m or (folder and low.rsplit("/", 1)[0] != folder):
+            continue
+        data = files.read(str(name))
+        tile = decode_dds(data, side) if data else None
+        if tile is None:
+            continue
+        a, b = (int(m.group(1)) + offset("x")) % n, (int(m.group(2)) + offset("y")) % n
+        tile = tile[..., :3]
+        if tile.shape[:2] != (side, side):
+            tile = np.asarray(Image.fromarray(np.ascontiguousarray(tile)).resize((side, side)))
+        image[b * side : (b + 1) * side, a * side : (a + 1) * side] = tile
+        have[b, a] = True
+    if not have.any():
+        return None
+    if not have.all():
+        texels = np.repeat(np.repeat(have, side, 0), side, 1)
+
+        def inner(depth: int) -> np.ndarray:
+            out = texels.copy()
+            for axis in (0, 1):
+                for way in (depth, -depth):
+                    out &= np.roll(texels, way, axis)
+            return out
+
+        # Some levels' outermost texels are a red line (Berlin): not of the ground, and nothing to colour the rest by.
+        whole = inner(max(1, side // 64))
+        rim = whole & ~inner(max(2, side // 16))
+        image[~whole] = np.median(image[rim if rim.any() else texels], axis=0).round().astype(np.uint8)
+    return image, 0.0, 0.0, side_m / (n * side)
+
+
+def add_terrain(model, terrain: Terrain, report: dict, picture=None) -> None:
+    """The heightmap as `ground:terrain`, tinted by slope; `picture` (`ground_picture`) is its texture."""
     from .frostbitelevel import COLOURS
     from .legacylevel import _ground_colours
     from .refractor2 import _grid
@@ -446,8 +514,16 @@ def add_terrain(model, terrain: Terrain, report: dict) -> None:
     n = terrain.heights.shape[0]
     step = max(1, int(np.ceil((n - 1) / (TERRAIN_SIDE - 1))))
     points, faces, ny = _grid(terrain.heights, 0.0, 0.0, terrain.spacing, step)
-    model.add("ground:terrain", points, faces, _ground_colours(points, ny, None))
     report["terrain"] = f"{n}x{n} at {terrain.spacing:g} m"
+    if picture is None:
+        model.add("ground:terrain", points, faces, _ground_colours(points, ny, None))
+    else:
+        image, x0, z0, texel = picture
+        h, w = image.shape[:2]
+        uvs = np.stack([(points[:, 0] - x0) / (texel * w), (points[:, 2] - z0) / (texel * h)], 1).astype(np.float32)
+        model.textures["ground:terrain"] = image
+        model.add("ground:terrain", points, faces, _ground_colours(points, ny, None), uvs)
+        report["terrain"] += ", colour map"
     if terrain.water is not None and float(terrain.heights.min()) < terrain.water:
         side = n * terrain.spacing
         corners = np.array([[-side, terrain.water, -side], [2 * side, terrain.water, -side],
@@ -619,7 +695,8 @@ def build_refractor1_level(install, name: str, textures: int = 0, budget: int = 
                     pieces = pieces[: max(len(run) + 1 - chosen[geometry], 1)]
                 distances, drawn = legacykinds.fit_distances(
                     run, list(range(chosen[geometry], chosen[geometry] + len(pieces))))
-                model.kinds.append(legacykinds.LegacyKind(file, part, pieces[:drawn], rows, distances))
+                model.kinds.append(legacykinds.LegacyKind(
+                    file, part, pieces[:drawn], rows, legacykinds.seen_alike(pieces[:drawn], distances)))
             continue
         flip = np.linalg.det(rows[:, :3, :3]) < 0
         for piece in pieces[0]:
@@ -639,7 +716,13 @@ def build_refractor1_level(install, name: str, textures: int = 0, budget: int = 
         report["terrain"] = f"none ({exc})"
         terrain = None
     if terrain is not None:
-        add_terrain(model, terrain, report)
+        picture = None
+        if textures:
+            from .legacylevel import baked_colour_map
+
+            picture = ground_picture(scripts, files, terrain, files.own.names(), textures) or \
+                baked_colour_map(terrain.heights, 0.0, 0.0, terrain.spacing)
+        add_terrain(model, terrain, report, picture)
     if textures:
         report["textured sections"] = f"{textured} of {textured + flat}"
         report["colour maps"] = sum(1 for v in images.values() if v is not None)

@@ -391,6 +391,44 @@ def test_terrain_colour_map_after_the_masks():
     assert tuple(rgb[3 * n // 4, 3 * n // 4]) == want and tuple(rgb[3 * n // 4, n // 4]) == want
 
 
+def test_a_map_of_paints_or_of_nothing_is_no_colour_map():
+    page = bytes(S * S * 2 + EXTRA)
+
+    def read(colour):
+        chunks = {b"a" * 16: page + _bc1(colour), b"b" * 16: page + _bc1(colour)}
+        return legacyterrain.read_colormap(fake_install(bf3_terrain(lambda x, z: 1000 + 0 * x * z, chunks), chunks), "t")
+
+    assert read((200, 100, 40)) is not None
+    # Which paint lies where, a channel each: the ground was drawn in them. Then it is tinted by its slope.
+    for paint in ((255, 0, 0), (255, 0, 255), (128, 128, 0), (0, 0, 255), (0, 0, 0)):
+        assert read(paint) is None, paint
+    seen = legacyterrain.is_ground_colour
+    snow, sea, sand, wood = (np.full((64, 64, 3), c, np.uint8) for c in ((225, 235, 250), (0, 150, 160), (200, 150, 60), (30, 34, 12)))
+    assert all(map(seen, (snow, sea, sand, wood)))
+
+
+def test_flat_ground_takes_the_climate_the_level_loads_most_of(monkeypatch):
+    from heat3d_ext_battlefield import legacytexture
+    from heat3d_ext_battlefield.legacylevel import LevelLooks
+
+    snow, sand = "art/arctic/terraintextures/", "art/middleeast/terraintextures/"
+    looks = object.__new__(LevelLooks)
+    looks.world, looks.gen = SimpleNamespace(install=None, level=SimpleNamespace(chunks={})), "bfv"
+
+    def drawn(_install, _res, _chunks, _gen, name, _largest):
+        return np.full((4, 4, 3), (240, 240, 250) if "arctic" in name else (200, 150, 60), np.uint8)
+
+    monkeypatch.setattr(legacytexture, "texture_image", drawn)
+    names = [snow + n for n in ("a_cs", "b_cs", "c_cs", "a_nrh", "far_distance_cs")] + [sand + "d_cs"]
+    looks.res = dict.fromkeys(names)
+    assert looks.ground_colour("levels/mp/x/x") == pytest.approx((240 / 255, 240 / 255, 250 / 255))
+    # The level's own folder goes first; nothing to go by leaves the ground its tint.
+    looks.res = dict.fromkeys([*names, "levels/mp/x/terrain/e_cs"])
+    assert looks.ground_colour("levels/mp/x/x") == pytest.approx((200 / 255, 150 / 255, 60 / 255))
+    looks.res = {}
+    assert looks.ground_colour("levels/mp/x/x") is None
+
+
 # --- textures ----------------------------------------------------------------------------
 
 

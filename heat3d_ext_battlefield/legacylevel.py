@@ -47,6 +47,7 @@ the viewer knows the map; the file's `asset.extras` say the same.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -1048,15 +1049,22 @@ class LevelLooks:
         from .legacytexture import texture_image
 
         folder = root.rsplit("/", 1)[0] + "/"
+        surfaces = [
+            name for name in sorted(self.res)
+            if re.search(r"terrain[^/]*/", name) and COLOUR_NAME.search(name.rsplit("/", 1)[-1])
+            and not NOT_COLOUR.search(name.rsplit("/", 1)[-1]) and not SURFACE_NOT.search(name)
+        ]
+        own = [name for name in surfaces if name.startswith((folder, SHARED_TERRAIN))]
+        if not own:
+            # Battlefield 1 and V keep them by climate (`.../arctic/terraintextures/`); a level also loads a few of
+            # other climates, so the folder it takes most from counts alone, if it takes at least three there.
+            own = [name for name in surfaces if "/terraintextures" in name]
+            climates = Counter(name.rsplit("/", 1)[0] for name in own)
+            most = max(climates, key=lambda f: (climates[f], f), default="")
+            if climates[most] >= 3:
+                own = [name for name in own if name.rsplit("/", 1)[0] == most]
         colours = []
-        for name in sorted(self.res):
-            tail = name.rsplit("/", 1)[-1]
-            if not re.search(r"terrain[^/]*/", name):
-                continue
-            if not (name.startswith(folder) or name.startswith(SHARED_TERRAIN)):
-                continue
-            if not COLOUR_NAME.search(tail) or NOT_COLOUR.search(tail) or SURFACE_NOT.search(name):
-                continue
+        for name in own:
             try:
                 image = texture_image(self.world.install, self.res, self.world.level.chunks, self.gen, name, 64)
             except (UnsupportedFrostbite, ValueError, KeyError, OSError):

@@ -89,8 +89,12 @@ the names vary by level):
 <n> of <n> drawn sections carry their colour map; the rest are flat colours
 Ground: <what the ground is>.
 Navigation mesh: <tiles read>.
+Ground colour: average colour <r>, <g>, <b>; <n>% black, <n>% white, <n>% mask colours.
 -> level.glb (<n> MB)
 ```
+
+A line `Warning: the ground looks wrong` instead of `Ground colour` means that much of the ground is black, white or in
+the colours of a map of paints: please report that level.
 
 ## The parts
 
